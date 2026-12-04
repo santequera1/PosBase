@@ -8,7 +8,8 @@ const { requireRole, requirePerm, hasAction, hasView } = require('../auth');
 const { formatOrder } = require('../orderFormat');
 const { applySaleStock, restoreOrderStock, recordMovement, syncAvailability, getProduct, emitProduct } = require('../stock');
 const { getOpenShift, attachToOpenShift, now, today, isDate } = require('../cashHelpers');
-const { branchWhere, currentBranch } = require('../branches');
+const { branchWhere, currentBranch, originSql, activeBranchIds } = require('../branches');
+const branchName = (db, id) => { try { return (db.prepare('SELECT name FROM branches WHERE id = ?').get(Number(id)) || {}).name || null; } catch { return null; } };
 const { readRestaurantConfig, saveRestaurantConfig, staffLists, CHANNELS, STATIONS } = require('../restaurantSchema');
 const D = require('../discounts');
 
@@ -898,8 +899,9 @@ router.get('/kitchen', (req, res) => {
     SELECT o.id AS orderId, o.type, o.status, o.sale_label AS label, o.customer_name AS customerName, o.table_label AS tableLabel, o.people, o.waiter_name AS waiterName, o.notes AS orderNotes, o.channel,
            oi.id AS itemId, oi.batch, oi.sent_at AS sentAt, COALESCE(oi.kitchen_status, 'pending') AS kitchenStatus, oi.kitchen_ready_at AS readyAt, oi.name, oi.size, oi.flavors, oi.quantity, oi.notes,
            COALESCE(p.station, 'cocina') AS station
-    FROM order_items oi JOIN orders o ON o.id = oi.order_id LEFT JOIN products p ON p.id = oi.product_id
-    WHERE oi.batch IS NOT NULL AND (o.status IN (${ACTIVE_SQL}) OR (o.split_from IS NOT NULL AND o.status != 'cancelled' AND o.created_at >= datetime('now', '-5 hours', '-12 hours'))) AND COALESCE(o.branch_id, 1) = ${Number(currentBranch())}
+           , COALESCE(o.branch_id, 1) AS orderBranchId
+    FROM order_items oi JOIN orders o ON o.id = oi.order_id LEFT JOIN products p ON p.id = oi.product_id LEFT JOIN categories c ON c.id = p.category_id
+    WHERE oi.batch IS NOT NULL AND (o.status IN (${ACTIVE_SQL}) OR (o.split_from IS NOT NULL AND o.status != 'cancelled' AND o.created_at >= datetime('now', '-5 hours', '-12 hours'))) AND ${originSql(db, 'c', 'o')} = ${Number(currentBranch())}
       AND (COALESCE(oi.kitchen_status, 'pending') != 'ready' OR oi.kitchen_ready_at >= datetime('now', '-5 hours', '-45 minutes'))
       AND COALESCE(p.station, 'cocina') != 'none'
     ORDER BY oi.sent_at, o.id, oi.batch, oi.id
@@ -908,7 +910,8 @@ router.get('/kitchen', (req, res) => {
   for (const r of rows) {
     if (station && r.station !== station) continue;
     const key = `${r.orderId}-${r.batch}`;
-    if (!map.has(key)) map.set(key, { key, orderId: r.orderId, batch: r.batch, type: r.type, status: r.status, label: r.label, customerName: r.customerName, tableLabel: r.tableLabel, people: r.people, waiterName: r.waiterName, orderNotes: r.orderNotes, channel: r.channel, sentAt: r.sentAt, items: [] });
+    // fromBranch: el pedido es de otra sede (p. ej. un helado que pidieron en una mesa del restaurante)
+    if (!map.has(key)) map.set(key, { key, orderId: r.orderId, batch: r.batch, type: r.type, status: r.status, label: r.label, customerName: r.customerName, tableLabel: r.tableLabel, people: r.people, waiterName: r.waiterName, orderNotes: r.orderNotes, channel: r.channel, sentAt: r.sentAt, fromBranch: Number(r.orderBranchId) !== Number(currentBranch()) ? branchName(db, r.orderBranchId) : null, items: [] });
     map.get(key).items.push({ id: r.itemId, name: r.name, size: r.size, flavors: r.flavors, quantity: r.quantity, notes: r.notes, station: r.station, kitchenStatus: r.kitchenStatus, readyAt: r.readyAt });
   }
   const tickets = [...map.values()].map(t => {
@@ -928,6 +931,11 @@ router.post('/kitchen/:orderId/:batch', (req, res) => {
   let sql = 'UPDATE order_items SET kitchen_status = ?, kitchen_ready_at = ? WHERE order_id = ? AND batch = ?';
   const params = [target, target === 'ready' ? now(db) : null, orderId, batch];
   if (STATIONS.includes(req.body.station) && req.body.station !== 'none') { sql += ' AND product_id IN (SELECT id FROM products WHERE COALESCE(station, \'cocina\') = ?)'; params.push(req.body.station); }
+  // Con varias sedes, cada cocina marca solo lo suyo (el helado de la mesa del restaurante lo marca la heladería)
+  if (activeBranchIds(db).length > 1) {
+    sql += ` AND id IN (SELECT oi.id FROM order_items oi JOIN orders o ON o.id = oi.order_id LEFT JOIN products p ON p.id = oi.product_id LEFT JOIN categories c ON c.id = p.category_id WHERE oi.order_id = ? AND ${originSql(db, 'c', 'o')} = ?)`;
+    params.push(orderId, currentBranch());
+  }
   db.prepare(sql).run(...params);
   // Estado del pedido (no aplica a mesas, cuya cuenta sigue abierta)
   if (order.type !== 'dine-in' && ['pending', 'preparing'].includes(order.status)) {

@@ -12,7 +12,25 @@ router.get('/', (req, res) => {
   const all = req.query.all === '1' && req.user?.role === 'admin';
   const rows = listBranches(db, all);
   const cats = db.prepare('SELECT id, name, branch_id AS branchId FROM categories ORDER BY id').all();
-  res.json({ branches: rows, current: req.branchId, categories: cats });
+  // locked: el usuario está atado a una sede y no puede cambiarse (la cajera de la heladería ve solo la heladería)
+  res.json({ branches: rows, current: req.branchId, locked: Boolean(req.user && req.user.branchId), categories: cats });
+});
+
+// Logo del recibo de una sede (en blanco y negro, como el de Configuración → Recibos). Sin logo usa el del negocio.
+router.put('/:id/receipt-logo', ADMIN, (req, res) => {
+  const db = getDb();
+  const cur = db.prepare('SELECT id FROM branches WHERE id = ?').get(Number(req.params.id));
+  if (!cur) return res.status(404).json({ error: 'Sede no encontrada' });
+  const b = req.body || {};
+  let value = null;
+  if (b.on) {
+    const w = Math.round(Number(b.w)), h = Math.round(Number(b.h)), data = String(b.data || '');
+    if (!w || w % 8 || w > 576 || !h || h > 600) return res.status(400).json({ error: 'Tamaño de logo inválido' });
+    if (Buffer.from(data, 'base64').length !== (w / 8) * h) return res.status(400).json({ error: 'La imagen del logo está incompleta' });
+    value = JSON.stringify({ on: true, w, h, data });
+  }
+  db.prepare('UPDATE branches SET receipt_logo = ? WHERE id = ?').run(value, cur.id);
+  res.json(mapBranch(db.prepare('SELECT * FROM branches WHERE id = ?').get(cur.id)));
 });
 
 function payload(b, cur = {}) {

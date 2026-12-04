@@ -95,7 +95,12 @@ function bizFor(db, branchId) {
   try {
     const br = db.prepare('SELECT * FROM branches WHERE id = ?').get(Number(branchId || 1));
     const many = db.prepare('SELECT COUNT(*) AS c FROM branches WHERE active = 1').get().c > 1;
-    if (br) { if (br.address) b.address = br.address; if (br.phone) b.phone = br.phone; if (many) b.slogan = [b.slogan, `Sede ${br.name}`].filter(Boolean).join(' · '); }
+    if (br) {
+      if (br.address) b.address = br.address; if (br.phone) b.phone = br.phone; if (many) b.slogan = [b.slogan, `Sede ${br.name}`].filter(Boolean).join(' · ');
+      // Logo propio de la sede (p. ej. el de la heladería); sin él, el del negocio
+      const own = many ? require('./branches').parseLogo(br.receipt_logo) : null;
+      if (own) b.logo = own;
+    }
   } catch { /* sin sedes */ }
   return b;
 }
@@ -139,16 +144,30 @@ function enqueue(db, printer, kind, title, buf, { orderId = null, user = '' } = 
 
 /** Trabajos pendientes para el agente (o reintentos de trabajos reclamados hace más de 60 s sin respuesta). */
 function claimJobs(db, agentId, limit = 10, { usb = false } = {}) {
+  // Con varias sedes, cada agente atiende las impresoras de su sede (las de una sede sin agente propio, cualquiera).
+  // Así el computador del restaurante no se queda con las impresiones de la heladería si ella tiene su propio agente.
+  const agent = db.prepare('SELECT COALESCE(branch_id, 1) AS b FROM print_agents WHERE id = ?').get(Number(agentId));
+  const agentBranch = agent ? Number(agent.b) : 1;
   // Los agentes viejos (sin USB) no reciben trabajos de impresoras USB: quedan en cola hasta que se actualice
   const rows = db.prepare(`SELECT j.id, j.kind, j.title, j.payload, COALESCE(j.ip, p.ip) AS ip, COALESCE(j.port, p.port) AS port, COALESCE(p.name, 'Impresora ' || j.ip) AS printer,
       CASE WHEN j.printer_id > 0 AND p.conn = 'usb' THEN 'usb' ELSE 'net' END AS conn, CASE WHEN j.printer_id > 0 AND p.conn = 'usb' THEN p.win_name ELSE '' END AS winName
     FROM print_jobs j LEFT JOIN printers p ON p.id = j.printer_id
     WHERE (p.active = 1 OR (j.printer_id = 0 AND j.ip IS NOT NULL)) AND (j.status = 'pending' OR (j.status = 'sent' AND j.claimed_at < datetime('now', '-5 hours', '-60 seconds') AND j.attempts < 4))
       ${usb ? '' : "AND NOT (j.printer_id > 0 AND p.conn = 'usb')"}
-    ORDER BY j.id LIMIT ?`).all(limit);
+      AND (j.printer_id = 0 OR p.branch_id IS NULL OR COALESCE(p.branch_id, 1) = ?
+        OR NOT EXISTS (SELECT 1 FROM print_agents a WHERE a.active = 1 AND COALESCE(a.branch_id, 1) = COALESCE(p.branch_id, 1)))
+    ORDER BY j.id LIMIT ?`).all(agentBranch, limit);
   const upd = db.prepare("UPDATE print_jobs SET status = 'sent', claimed_at = datetime('now', '-5 hours'), attempts = attempts + 1, agent_id = ? WHERE id = ?");
   for (const r of rows) upd.run(agentId, r.id);
   return rows;
+}
+
+/** Impresoras que atiende un agente: las de su sede, las de todas las sedes y las de una sede sin agente propio. */
+function agentServes(db, agentId) {
+  const agents = db.prepare('SELECT id, COALESCE(branch_id, 1) AS b FROM print_agents WHERE active = 1').all();
+  const me = agents.find(a => a.id === Number(agentId));
+  const mine = me ? Number(me.b) : 1, withAgent = new Set(agents.map(a => Number(a.b)));
+  return p => p.branchId === null || Number(p.branchId || 1) === mine || !withAgent.has(Number(p.branchId || 1));
 }
 
 function finishJob(db, id, ok, error) {
@@ -159,7 +178,8 @@ function finishJob(db, id, ok, error) {
 const hashToken = t => crypto.createHash('sha256').update(String(t)).digest('hex');
 function createAgent(db, name) {
   const token = crypto.randomBytes(24).toString('hex');
-  const info = db.prepare('INSERT INTO print_agents (name, token_hash) VALUES (?, ?)').run(String(name || 'Computador de la caja').slice(0, 60), hashToken(token));
+  // El agente queda en la sede desde la que se instala (la del encabezado de la petición)
+  const info = db.prepare('INSERT INTO print_agents (name, token_hash, branch_id) VALUES (?, ?, ?)').run(String(name || 'Computador de la caja').slice(0, 60), hashToken(token), require('./branches').currentBranch());
   return { id: Number(info.lastInsertRowid), token };
 }
 function agentByToken(db, token) {
@@ -167,7 +187,7 @@ function agentByToken(db, token) {
   return db.prepare('SELECT * FROM print_agents WHERE token_hash = ? AND active = 1').get(hashToken(token)) || null;
 }
 function listAgents(db) {
-  return db.prepare("SELECT id, name, last_seen AS lastSeen, info, scan_requested AS scanRequested, scan_result AS scanResult, created_at AS createdAt, (last_seen > datetime('now', '-5 hours', '-75 seconds')) AS online FROM print_agents WHERE active = 1 ORDER BY id")
+  return db.prepare("SELECT id, name, last_seen AS lastSeen, info, scan_requested AS scanRequested, scan_result AS scanResult, created_at AS createdAt, (last_seen > datetime('now', '-5 hours', '-75 seconds')) AS online, COALESCE(branch_id, 1) AS branchId FROM print_agents WHERE active = 1 ORDER BY id")
     .all().map(a => { let info = null, scan = null; try { info = a.info ? JSON.parse(a.info) : null; } catch { info = null; } try { scan = a.scanResult ? JSON.parse(a.scanResult) : null; } catch { scan = null; } return { ...a, info, scanResult: scan, online: Boolean(a.online), scanRequested: Boolean(a.scanRequested) }; });
 }
 
@@ -191,10 +211,12 @@ function customerBlock(t, order) {
   }
 }
 
-function kitchenTicket(printer, order, items, { station, batch, now }) {
+function kitchenTicket(printer, order, items, { station, batch, now, fromBranch }) {
   const t = ticketFor(printer);
   if (printer.beep) t.beep(2);
   t.align('center').size(2).bold().line(station ? STATION_TITLE[station] || station.toUpperCase() : 'COMANDA').size(1).bold(false);
+  // Pedido de otra sede (el helado de una mesa del restaurante): en negro, para saber a dónde llevarlo
+  if (fromBranch) t.size(2).bold().invert().line(` ${String(fromBranch).toUpperCase()} `).invert(false).size(1).bold(false);
   t.size(2).bold().line(orderLabel(order)).size(1).bold(false);
   // Para llevar y domicilio: aviso en negro para que en cocina lo empaquen
   const pack = packBanner(order);
@@ -383,27 +405,37 @@ function orderRow(db, id) { return db.prepare('SELECT * FROM orders WHERE id = ?
 function enqueueKitchen(db, orderId, batch, { user = '', mode } = {}) {
   const order = orderRow(db, orderId);
   if (!order) return 0;
-  const items = db.prepare(`SELECT oi.name, oi.size, oi.flavors, oi.quantity, oi.notes, oi.seat, COALESCE(p.station, 'cocina') AS station FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id
+  // origin: la sede que prepara cada producto (la de su categoría; si no tiene, la del pedido). Así el helado que piden en
+  // una mesa del restaurante sale en la impresora de la heladería, con el nombre de la sede del pedido.
+  const { originSql } = require('./branches');
+  const items = db.prepare(`SELECT oi.name, oi.size, oi.flavors, oi.quantity, oi.notes, oi.seat, COALESCE(p.station, 'cocina') AS station, ${originSql(db, 'c', 'o')} AS origin
+    FROM order_items oi JOIN orders o ON o.id = oi.order_id LEFT JOIN products p ON p.id = oi.product_id LEFT JOIN categories c ON c.id = p.category_id
     WHERE oi.order_id = ? ${batch ? 'AND oi.batch = ?' : 'AND oi.batch IS NOT NULL'} ORDER BY oi.id`).all(...(batch ? [order.id, batch] : [order.id])).filter(i => i.station !== 'none');
   if (!items.length) return 0;
   const now = db.prepare("SELECT datetime('now', '-5 hours') AS d").get().d;
-  const kitchenPrinters = printersFor(db, 'cocina', order.branch_id);
+  const own = Number(order.branch_id || 1);
   const kmode = mode || (readSetting(db, 'kitchenPrintMode') === 'station' ? 'station' : 'single');
   let n = 0;
-  if (kmode === 'single') {
-    for (const p of kitchenPrinters) n += enqueue(db, p, 'comanda', `Comanda #${order.id}`, kitchenTicket(p, order, items, { batch, now }), { orderId: order.id, user }).length;
-    return n;
-  }
-  for (const st of ['cocina', 'barra']) {
-    const list = items.filter(i => (i.station === 'barra' ? 'barra' : 'cocina') === st);
-    if (!list.length) continue;
-    // Bebidas: en la impresora de barra; si no hay, en la de caja (se despachan desde ahí). Nunca en cocina.
-    const barra = st === 'barra' ? printersFor(db, 'barra', order.branch_id) : [];
-    const targets = st === 'barra' ? (barra.length ? barra : printersFor(db, 'caja', order.branch_id)) : kitchenPrinters;
-    for (const p of targets) n += enqueue(db, p, 'comanda', `Comanda ${st} #${order.id}`, kitchenTicket(p, order, list, { station: st, batch, now }), { orderId: order.id, user }).length;
+  for (const origin of [...new Set(items.map(i => Number(i.origin) || own))]) {
+    const mine = items.filter(i => (Number(i.origin) || own) === origin);
+    const fromBranch = origin !== own ? branchNameOf(db, own) : null;
+    const kitchenPrinters = printersFor(db, 'cocina', origin);
+    if (kmode === 'single') {
+      for (const p of kitchenPrinters) n += enqueue(db, p, 'comanda', `Comanda #${order.id}`, kitchenTicket(p, order, mine, { batch, now, fromBranch }), { orderId: order.id, user }).length;
+      continue;
+    }
+    for (const st of ['cocina', 'barra']) {
+      const list = mine.filter(i => (i.station === 'barra' ? 'barra' : 'cocina') === st);
+      if (!list.length) continue;
+      // Bebidas: en la impresora de barra; si no hay, en la de caja (se despachan desde ahí). Nunca en cocina.
+      const barra = st === 'barra' ? printersFor(db, 'barra', origin) : [];
+      const targets = st === 'barra' ? (barra.length ? barra : printersFor(db, 'caja', origin)) : kitchenPrinters;
+      for (const p of targets) n += enqueue(db, p, 'comanda', `Comanda ${st} #${order.id}`, kitchenTicket(p, order, list, { station: st, batch, now, fromBranch }), { orderId: order.id, user }).length;
+    }
   }
   return n;
 }
+const branchNameOf = (db, id) => { try { return (db.prepare('SELECT name FROM branches WHERE id = ?').get(Number(id)) || {}).name || null; } catch { return null; } };
 
 function enqueuePreBill(db, orderId, tipPct, user) {
   const order = orderRow(db, orderId);
@@ -510,7 +542,7 @@ function autoKitchen(db, orderId, batch, user) {
 }
 
 module.exports = {
-  receiptLogo, initPrintingSchema, AGENT_VERSION, agentSupportsUsb, bus, ROLES, ROLE_LABEL, printMode, listPrinters, mapPrinter, enqueue, claimJobs, finishJob,
+  receiptLogo, initPrintingSchema, AGENT_VERSION, agentServes, agentSupportsUsb, bus, ROLES, ROLE_LABEL, printMode, listPrinters, mapPrinter, enqueue, claimJobs, finishJob,
   createAgent, agentByToken, listAgents, hashToken, enqueueKitchen, enqueueIdentify, enqueuePreBill, enqueueReceipt, enqueueShiftReport, enqueueTest, enqueueSamples, enqueueCancel, autoKitchen,
   kitchenTicket, receiptTicket, preBillTicket, testTicket, shiftReportTicket, biz,
 };

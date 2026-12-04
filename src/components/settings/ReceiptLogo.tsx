@@ -69,8 +69,14 @@ export const loadImage = (src: string) => new Promise<HTMLImageElement>((ok, fai
   img.src = src;
 });
 
-/** Configuración → Impresoras: logo que sale arriba en precuentas y recibos impresos por red. */
-export const ReceiptLogoSection = ({ logo, onSaved }: { logo: (RasterLogo & { on: boolean }) | null; onSaved: (logo: (RasterLogo & { on: boolean }) | null) => void }) => {
+/**
+ * Configuración → Impresoras: logo que sale arriba en precuentas y recibos impresos por red.
+ * Con `save` (p. ej. el logo de una sede) se guarda ahí en lugar del logo del negocio.
+ */
+export const ReceiptLogoSection = ({ logo, onSaved, save: saveTo, title, hint }: {
+  logo: (RasterLogo & { on: boolean }) | null; onSaved: (logo: (RasterLogo & { on: boolean }) | null) => void;
+  save?: (logo: (RasterLogo & { on: boolean }) | { on: false }) => Promise<void>; title?: string; hint?: string;
+}) => {
   const branding = useStore(s => s.branding);
   const [src, setSrc] = useState<string>('');
   const [width, setWidth] = useState<number>(logo?.w || 256);
@@ -97,20 +103,29 @@ export const ReceiptLogoSection = ({ logo, onSaved }: { logo: (RasterLogo & { on
     if (!preview) return;
     setBusy(true);
     // Subido a mano: desde ahora Marca no lo vuelve a generar solo al cambiar el logo
-    try { await api.saveReceiptLogo({ on: true, ...preview }); await api.updateSettings({ receiptLogoAuto: '0' }); useStore.setState({ receiptLogoAuto: false }); toast.success('Logo guardado: saldrá en precuentas y recibos'); onSaved({ on: true, ...preview }); }
+    try {
+      if (saveTo) await saveTo({ on: true, ...preview });
+      else { await api.saveReceiptLogo({ on: true, ...preview }); await api.updateSettings({ receiptLogoAuto: '0' }); useStore.setState({ receiptLogoAuto: false }); }
+      toast.success('Logo guardado: saldrá en precuentas y recibos'); onSaved({ on: true, ...preview });
+    }
     catch (e: any) { toast.error(e.message); }
     setBusy(false);
   };
   const remove = async () => {
     setBusy(true);
-    try { await api.saveReceiptLogo({ on: false }); await api.updateSettings({ receiptLogoAuto: '0' }); useStore.setState({ receiptLogoAuto: false }); setPreview(null); setSrc(''); toast.success('Logo quitado de los recibos'); onSaved(null); }
+    try {
+      if (saveTo) await saveTo({ on: false });
+      else { await api.saveReceiptLogo({ on: false }); await api.updateSettings({ receiptLogoAuto: '0' }); useStore.setState({ receiptLogoAuto: false }); }
+      setPreview(null); setSrc(''); toast.success('Logo quitado de los recibos'); onSaved(null);
+    }
     catch (e: any) { toast.error(e.message); }
     setBusy(false);
   };
 
   return (
     <section className="bg-card rounded-xl border border-border p-4 shadow-card space-y-3" data-receipt-logo>
-      <h3 className="font-bold text-sm text-brand-dark flex items-center gap-1.5"><ImageIcon size={15} /> Logo del recibo</h3>
+      <h3 className="font-bold text-sm text-brand-dark flex items-center gap-1.5"><ImageIcon size={15} /> {title || 'Logo del recibo'}</h3>
+      {hint && <p className="text-xs text-muted-foreground">{hint}</p>}
       <p className="text-xs text-muted-foreground">Usa un logo <b>negro sobre fondo blanco o transparente</b> (PNG). La impresora térmica solo imprime negro: aquí ves cómo quedará. Si tu logo es de letras blancas, marca "Logo claro".</p>
       <div className="flex flex-wrap items-center gap-2">
         <input ref={fileRef} type="file" accept="image/png,image/jpeg,image/svg+xml" className="hidden" onChange={e => pickFile(e.target.files?.[0])} data-logo-file />
@@ -127,7 +142,7 @@ export const ReceiptLogoSection = ({ logo, onSaved }: { logo: (RasterLogo & { on
           </div>
           <p className="text-[11px] text-muted-foreground">{Math.round(preview.w / 8)} mm de ancho aprox. en el papel</p>
         </div>
-      ) : <p className="text-xs text-muted-foreground">Sin logo: los recibos empiezan con el nombre del negocio.</p>}
+      ) : <p className="text-xs text-muted-foreground">{saveTo ? 'Sin logo propio: los recibos de esta sede usan el logo del negocio.' : 'Sin logo: los recibos empiezan con el nombre del negocio.'}</p>}
       <div className="flex gap-2">
         {src && preview && <button onClick={save} disabled={busy} className="px-4 py-2 rounded-xl gradient-primary text-primary-foreground text-xs font-bold disabled:opacity-40" data-logo-save>Guardar logo</button>}
         {logo?.on && <button onClick={remove} disabled={busy} className={cn('px-3 py-2 rounded-xl border border-border text-xs font-semibold flex items-center gap-1 text-red-700')}><Trash2 size={12} /> Quitar logo</button>}

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   Search, Download, Printer, Eye, X, FileText, BarChart3, Trash2, SlidersHorizontal, Utensils, CreditCard, UserRound, Bike,
-  LayoutGrid, Radio, Tags, Package, CircleDot, Clock, Users, ChevronDown, RotateCcw, Calendar,
+  LayoutGrid, Radio, Tags, Package, CircleDot, Clock, Users, ChevronDown, RotateCcw, Calendar, Building2,
 } from 'lucide-react';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, PieChart, Pie, Cell, Legend, CartesianGrid } from 'recharts';
 import { toast } from 'sonner';
@@ -23,7 +23,7 @@ import { useColumnWidths } from '@/lib/useColumnWidths';
 import {
   DEFAULT_FILTERS, PERIOD_LABEL, SALE_KIND_LABEL, STATUS_FILTER_LABEL, WEEKDAYS, PAY_LABEL, FLAG_LABEL,
   type SalesFilters, type PeriodKey, type SaleKind,
-  periodRange, applyFilters, inPeriod, activeCount, summarize, byProduct, saleKind, cashierOf, paymentParts, hasItemFilter, groupBy,
+  periodRange, applyFilters, inPeriod, activeCount, summarize, byProduct, saleKind, cashierOf, paymentParts, hasItemFilter, groupBy, itemMatches,
 } from '@/lib/salesFilters';
 
 const STORE_KEY = 'reports-filters-v2';
@@ -183,6 +183,29 @@ export const ReportsPage: React.FC = () => {
 
   const categoryRows = useMemo(() => [...groupBy(productRows, r => String(r.categoryId)).entries()].map(([id, rs]) => ({ id, name: catName.get(Number(id)) || 'Sin categoría', qty: rs.reduce((a, r) => a + r.qty, 0), total: rs.reduce((a, r) => a + r.total, 0) })).sort((a, b) => b.total - a.total), [productRows, catName]);
   const sortedProducts = useMemo(() => [...productRows].sort((a, b) => productSort === 'qty' ? b.qty - a.qty : b.total - a.total), [productRows, productSort]);
+  // Por sede de origen (marca): lo que vendió cada sede de sus propios productos, aunque lo haya cobrado la otra
+  // (el helado que piden en una mesa del restaurante cuenta para la heladería). La sede de un producto es la de su categoría.
+  const categoryBranch = useStore(s => s.categoryBranch);
+  const branchLocked = useStore(s => s.branchLocked);
+  const originRows = useMemo(() => {
+    if (branches.length < 2) return [];
+    const active = new Set(branches.filter(b => b.active).map(b => b.id));
+    const acc = new Map<number, { qty: number; total: number; elsewhere: number }>();
+    for (const o of filtered) {
+      if (o.status === 'cancelled') continue;
+      const sold = Number((o as any).branchId) || 1;
+      for (const i of o.items) {
+        if (!itemMatches(f, i.productId, ctx)) continue;
+        const cb = categoryBranch[categoryOf.get(i.productId) ?? -1];
+        const origin = cb && active.has(cb) ? cb : sold;
+        const r = acc.get(origin) || { qty: 0, total: 0, elsewhere: 0 };
+        const v = Math.round(i.price * i.quantity);
+        r.qty += i.quantity; r.total += v; if (origin !== sold) r.elsewhere += v;
+        acc.set(origin, r);
+      }
+    }
+    return [...acc.entries()].map(([id, r]) => ({ id, name: branches.find(b => b.id === id)?.name || `Sede ${id}`, ...r })).sort((a, b) => b.total - a.total);
+  }, [branches, filtered, f, ctx, categoryBranch, categoryOf]);
 
   /* ---------- gráficas ---------- */
   const charts = useMemo(() => {
@@ -251,7 +274,7 @@ export const ReportsPage: React.FC = () => {
               </button>
             ))}
           </div>
-          {branches.length > 1 && (
+          {branches.length > 1 && !branchLocked && (
             <NiceSelect value={branchView} onChange={e => setBranchView(e.target.value)} className="py-2 text-xs font-bold" data-report-branch>
               <option value="current">Sede: {branches.find(b => b.id === branchId)?.name || 'actual'}</option>
               <option value="all">Todas las sedes</option>
@@ -482,6 +505,14 @@ export const ReportsPage: React.FC = () => {
       {/* Productos */}
       {tab === 'productos' && (
         <div className="grid lg:grid-cols-3 gap-4">
+          {originRows.length > 0 && (
+            <div className="lg:col-span-3" data-report-origin>
+              <Card title="Por sede (marca): lo que vendió cada una de sus productos" icon={Building2}>
+                <SimpleTable headers={['Sede', 'Cant.', 'Total', 'Cobrado en otra sede']} rows={originRows.map(r => [r.name, r.qty, formatPrice(r.total), r.elsewhere ? formatPrice(r.elsewhere) : '—'])} />
+                <p className="text-[10px] text-muted-foreground mt-2">{branchView === 'all' ? 'Todas las sedes.' : 'Solo las ventas de la sede elegida arriba: elige "Todas las sedes" para ver el total de cada marca.'} "Cobrado en otra sede": por ejemplo, el helado que pidieron en una mesa del restaurante. Valores antes de descuentos. La sede de cada producto es la de su categoría (Configuración → Sedes).</p>
+              </Card>
+            </div>
+          )}
           <Card title="Por categoría" icon={Tags}>
             <SimpleTable headers={['Categoría', 'Cant.', 'Total', '%']} rows={categoryRows.map(r => [r.name, r.qty, formatPrice(r.total), itemFilterTotals.total ? `${Math.round((r.total / itemFilterTotals.total) * 100)}%` : '—'])} />
           </Card>

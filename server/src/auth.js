@@ -28,6 +28,11 @@ function authMiddleware(req, res, next) {
     if (row) {
       if (row.active === 0) return res.status(401).json({ error: 'Usuario desactivado. Contacta al administrador.' });
       req.user = { ...req.user, name: row.name, role: row.role, profile: profileOf(row), perms: resolvePerms(row) };
+      // Usuario atado a una sede (p. ej. la cajera de la heladería): siempre trabaja en la suya, aunque la app pida otra
+      const { userBranchId, forceBranch } = require('./branches');
+      const own = userBranchId(getDb(), row.id);
+      req.user.branchId = own;
+      if (own) forceBranch(req, own);
     } else if (!req.user.perms) {
       req.user.perms = resolvePerms(req.user);
     }

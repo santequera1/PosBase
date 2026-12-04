@@ -26,6 +26,8 @@ interface Employee {
   payMode: PayMode; payModeLabel: string; baseAmount: number; startDate: string | null; active: boolean; notes: string;
   monthAttendance: number; monthHours: number; unsettledAdvances: number; loansBalance?: number; consumosBalance?: number;
   hoursPerDay: number; overtime: boolean; legalDeductions: boolean; transportAllowance: boolean; tipPoints: number; bankAccount?: string;
+  /** Sede donde trabaja (null = todas o la de su usuario) */
+  branchId?: number | null;
 }
 
 const PAY_MODES: Array<{ id: PayMode; label: string; hint: string }> = [
@@ -56,14 +58,16 @@ const EmployeeModal = ({ employee, users, onClose, onSaved }: { employee: Employ
     legalDeductions: employee ? employee.legalDeductions : false, transportAllowance: employee ? employee.transportAllowance : false,
     tipPoints: employee ? String(employee.tipPoints ?? 1) : '1',
     bankAccount: employee?.bankAccount || '',
+    branchId: employee?.branchId ? String(employee.branchId) : '',
   });
+  const branches = useStore(s => s.branches);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const set = (p: any) => setForm((f: any) => ({ ...f, ...p }));
   const save = async () => {
     setSaving(true); setError('');
     try {
-      const payload = { ...form, baseAmount: Number(form.baseAmount) || 0, userId: form.userId || null, startDate: form.startDate || null, hoursPerDay: Number(form.hoursPerDay) || 8, tipPoints: form.tipPoints === '' ? 1 : Number(form.tipPoints) };
+      const payload = { ...form, baseAmount: Number(form.baseAmount) || 0, userId: form.userId || null, startDate: form.startDate || null, hoursPerDay: Number(form.hoursPerDay) || 8, tipPoints: form.tipPoints === '' ? 1 : Number(form.tipPoints), branchId: form.branchId ? Number(form.branchId) : null };
       if (employee) await api.updateEmployee(employee.id, payload); else await api.addEmployee(payload);
       onSaved();
     } catch (e: any) { setError(e.message); }
@@ -106,6 +110,14 @@ const EmployeeModal = ({ employee, users, onClose, onSaved }: { employee: Employ
         </div>
         <div><label className={LABEL}>Número de cuenta (pago de nómina)</label><input value={form.bankAccount} onChange={e => set({ bankAccount: e.target.value })} className={cn(INPUT, 'font-mono')} data-bank-account /></div>
         <div><label className={LABEL}>Puntos para la propina común</label><input type="number" min={0} max={100} step={0.5} value={form.tipPoints} onChange={e => set({ tipPoints: e.target.value })} className={cn(INPUT, 'font-mono')} data-tip-points /><p className="text-[10px] text-muted-foreground mt-1">Solo si la propina se reparte por puntos (Personal → Propinas). 0 = no participa.</p></div>
+        {branches.length > 1 && (
+          <div className="sm:col-span-2" data-employee-branch><label className={LABEL}>Sede donde trabaja</label>
+            <NiceSelect value={form.branchId} onChange={e => set({ branchId: e.target.value })} className={INPUT}>
+              <option value="">Todas las sedes (o la de su usuario)</option>
+              {branches.filter(b => b.active).map(b => <option key={b.id} value={String(b.id)}>{b.name}</option>)}
+            </NiceSelect>
+            <p className="text-[10px] text-muted-foreground mt-1">Cada sede ve solo a sus meseros y domiciliarios al abrir mesas y pedidos.</p></div>
+        )}
         <div className="sm:col-span-2"><label className={LABEL}>Notas</label><input value={form.notes} onChange={e => set({ notes: e.target.value })} className={INPUT} /></div>
         {employee && (
           <label className="sm:col-span-2 flex items-center gap-2 text-xs"><input type="checkbox" checked={form.active} onChange={e => set({ active: e.target.checked })} /> Colaborador activo</label>

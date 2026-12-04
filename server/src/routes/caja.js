@@ -53,7 +53,8 @@ function scope(db, q) {
 }
 const tsExpr = (sc, alias = 'o') => (sc.dateBy === 'close' ? `COALESCE(${alias}.closed_at, ${alias}.delivered_at, ${alias}.created_at)` : `${alias}.created_at`);
 function where(sc, alias = 'o') {
-  if (sc.shiftId) return { sql: `${alias}.shift_id = ?`, params: [sc.shiftId] };
+  // Por turno de caja: un usuario atado a una sede solo ve los de su sede (branchWhere con 'all' solo filtra en ese caso)
+  if (sc.shiftId) { const lk = branchWhere(alias, { branch: 'all' }); return { sql: `${alias}.shift_id = ?${lk.sql}`, params: [sc.shiftId, ...lk.params] }; }
   const bw = branchWhere(alias, sc.q || {});
   return { sql: `${tsExpr(sc, alias)} >= ? AND ${tsExpr(sc, alias)} < ?${bw.sql}`, params: [sc.fromTs, sc.toTs, ...bw.params] };
 }

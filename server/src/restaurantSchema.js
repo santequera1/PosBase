@@ -294,13 +294,22 @@ function saveRestaurantConfig(db, body) {
 /** Meseros (todo el personal activo que no es repartidor) y repartidores (cargo de domicilios). */
 function staffLists(db) {
   require('./permissions').ensureAllCouriers(db);
-  const rows = db.prepare('SELECT id, name, position, user_id AS userId FROM employees WHERE active = 1 ORDER BY name').all();
+  // Con varias sedes, cada una ve a sus meseros y domiciliarios: los de su sede (por la ficha o por su usuario) y los que no
+  // tienen sede. "all" (cobro por nómina) sigue con todo el personal: alguien de la heladería puede consumir en el restaurante
+  const allRows = db.prepare(`SELECT e.id, e.name, e.position, e.user_id AS userId, COALESCE(e.branch_id, u.branch_id) AS branchId
+    FROM employees e LEFT JOIN users u ON u.id = e.user_id WHERE e.active = 1 ORDER BY e.name`).all();
+  let rows = allRows;
+  try {
+    const B = require('./branches');
+    const ids = B.activeBranchIds(db);
+    if (ids.length > 1) { const cur = B.currentBranch(); rows = rows.filter(e => !e.branchId || !ids.includes(Number(e.branchId)) || Number(e.branchId) === cur); }
+  } catch { /* sin sedes */ }
   const isCourier = e => /domicil|repart|mensaj|motoriz/i.test(e.position || '');
   // La lista de meseros deja por fuera la cocina (auxiliar de cocina, planchero, cocinero...); si no queda nadie, van todos
   const isKitchen = e => /cocin|planch|parrill|chef|lavaplat|oficios|steward|bodeg/i.test(e.position || '');
   const others = rows.filter(e => !isCourier(e));
   const servers = others.filter(e => !isKitchen(e));
-  return { waiters: servers.length ? servers : others, couriers: rows.filter(isCourier), all: rows };
+  return { waiters: servers.length ? servers : others, couriers: rows.filter(isCourier), all: allRows };
 }
 
 module.exports = { initRestaurantSchema, readRestaurantConfig, saveRestaurantConfig, staffLists, computeStaffDiscount, staffDiscountEmployee, CHANNELS, STATIONS, DEFAULT_CONFIG };

@@ -29,7 +29,7 @@ router.post('/login', (req, res) => {
   const token = generateToken(user);
   res.json({
     token,
-    user: { id: user.id, name: user.name, role: user.role, profile: profileOf(user), perms: resolvePerms(user) },
+    user: { id: user.id, name: user.name, role: user.role, profile: profileOf(user), perms: resolvePerms(user), branchId: require('../branches').userBranchId(db, user.id) },
   });
 });
 
@@ -71,7 +71,7 @@ router.get('/me', authMiddleware, (req, res) => {
   // ¿Tiene ficha de colaborador? (sin ficha, "Mi cuenta" no tiene nada que mostrar y se oculta del menú)
   let linked = false;
   try { linked = !!db.prepare('SELECT 1 FROM employees WHERE user_id = ? AND active = 1 LIMIT 1').get(req.user.id); } catch { /* sin módulo de personal */ }
-  res.json({ id: req.user.id, name: req.user.name, role: req.user.role, profile: req.user.profile, perms: req.user.perms, linked, token: row ? generateToken(row) : undefined });
+  res.json({ id: req.user.id, name: req.user.name, role: req.user.role, profile: req.user.profile, perms: req.user.perms, linked, branchId: req.user.branchId || null, token: row ? generateToken(row) : undefined });
 });
 
 module.exports = router;

@@ -6,6 +6,7 @@ import { useStore } from '@/store/useStore';
 import { cn } from '@/lib/utils';
 import { Modal, INPUT, LABEL } from '@/components/common/Primitives';
 import { NiceSelect } from '@/components/ui/nice-select';
+import { ReceiptLogoSection } from '@/components/settings/ReceiptLogo';
 
 /** Configuración → Sedes: locales del negocio (restaurante, heladería…) y sede de origen de cada categoría del menú. */
 export const BranchesPanel = () => {
@@ -38,7 +39,7 @@ export const BranchesPanel = () => {
               <Building2 size={16} className="text-brand-primary" />
               <div className="flex-1 min-w-0">
                 <p className="text-sm font-semibold text-brand-dark">{b.name}{b.id === data.current ? <span className="ml-2 text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">Activa en este equipo</span> : null}{!b.active && ' · inactiva'}</p>
-                <p className="text-[11px] text-muted-foreground">{[b.address, b.phone].filter(Boolean).join(' · ') || 'Usa la dirección y el teléfono del negocio'}</p>
+                <p className="text-[11px] text-muted-foreground">{[b.address, b.phone].filter(Boolean).join(' · ') || 'Usa la dirección y el teléfono del negocio'}{b.receiptLogo ? ' · con logo propio' : ''}</p>
               </div>
               <button onClick={() => setEdit({ ...b })} className="px-2.5 py-1 rounded-lg border border-border text-xs font-semibold">Editar</button>
             </li>
@@ -72,8 +73,14 @@ export const BranchesPanel = () => {
             <div><label className={LABEL}>Dirección (para los recibos de esta sede)</label><input value={edit.address} onChange={e => setEdit({ ...edit, address: e.target.value })} placeholder="Vacío = la del negocio" className={INPUT} /></div>
             <div><label className={LABEL}>Teléfono</label><input value={edit.phone} onChange={e => setEdit({ ...edit, phone: e.target.value })} placeholder="Vacío = el del negocio" className={INPUT} /></div>
             {edit.id && <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={edit.active} onChange={e => setEdit({ ...edit, active: e.target.checked })} /> Sede activa</label>}
-            {!edit.id && <p className="text-[11px] text-muted-foreground">La sede nueva arranca con un salón vacío para crear sus mesas, sin caja abierta y sin impresoras.</p>}
+            {!edit.id && <p className="text-[11px] text-muted-foreground">La sede nueva arranca con un salón vacío para crear sus mesas, sin caja abierta y sin impresoras. Después de crearla puedes ponerle su propio logo.</p>}
           </div>
+          {edit.id && (
+            <ReceiptLogoSection key={edit.id} logo={edit.receiptLogo ? { ...edit.receiptLogo, on: true } : null} title="Logo de los recibos de esta sede"
+              hint="Sale en las precuentas y recibos de esta sede (por ejemplo, el logo de la heladería). Sin logo propio, usa el del negocio."
+              save={async l => { await api.saveBranchLogo(edit.id, l); }}
+              onSaved={l => { setEdit((e: any) => e && ({ ...e, receiptLogo: l })); load(); loadBranches(); }} />
+          )}
           <button onClick={save} disabled={!edit.name || edit.name.trim().length < 2} className="w-full py-2.5 rounded-xl gradient-primary text-primary-foreground text-sm font-bold disabled:opacity-40" data-branch-save>Guardar sede</button>
         </Modal>
       )}

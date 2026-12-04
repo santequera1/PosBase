@@ -39,10 +39,42 @@ function initBranches(db) {
     try { addCol(db, t, 'branch_id', 'INTEGER DEFAULT 1'); } catch { /* la tabla aún no existe */ }
   }
   try { addCol(db, 'categories', 'branch_id', 'INTEGER'); } catch { /* sin categorías */ }
+  // Sede fija de un usuario o de una ficha de Personal (vacío = todas), logo del recibo de cada sede y sede de cada agente de impresión
+  try { addCol(db, 'users', 'branch_id', 'INTEGER'); } catch { /* sin usuarios */ }
+  try { addCol(db, 'employees', 'branch_id', 'INTEGER'); } catch { /* sin personal */ }
+  try { addCol(db, 'branches', 'receipt_logo', 'TEXT'); } catch { /* */ }
+  try { addCol(db, 'print_agents', 'branch_id', 'INTEGER'); } catch { /* la tabla aún no existe */ }
   try { db.exec('CREATE INDEX IF NOT EXISTS idx_orders_branch ON orders(branch_id, created_at)'); } catch { /* */ }
 }
 
-const mapBranch = r => ({ id: r.id, name: r.name, address: r.address || '', phone: r.phone || '', invoicePrefix: r.invoice_prefix || '', color: r.color || '', active: Boolean(r.active), sortOrder: r.sort_order });
+const parseLogo = v => { try { const l = JSON.parse(v || 'null'); return l && l.on && l.w && l.h && l.data ? l : null; } catch { return null; } };
+const mapBranch = r => ({ id: r.id, name: r.name, address: r.address || '', phone: r.phone || '', invoicePrefix: r.invoice_prefix || '', color: r.color || '', active: Boolean(r.active), sortOrder: r.sort_order, receiptLogo: parseLogo(r.receipt_logo) });
+
+/** Ids de las sedes activas. */
+const activeBranchIds = db => { try { return db.prepare('SELECT id FROM branches WHERE active = 1 ORDER BY sort_order, id').all().map(r => Number(r.id)); } catch { return [1]; } };
+/**
+ * SQL de la sede que prepara un producto del pedido: la sede de origen de su categoría (si está activa); si no tiene,
+ * la sede del pedido. Así el helado que se pide en una mesa del restaurante sale en la cocina e impresora de la heladería.
+ * catAlias = alias de categories, orderAlias = alias de orders (los dos con LEFT JOIN).
+ */
+function originSql(db, catAlias = 'c', orderAlias = 'o') {
+  const ids = activeBranchIds(db).filter(Number.isInteger);
+  const own = `COALESCE(${orderAlias}.branch_id, 1)`;
+  return ids.length > 1 ? `(CASE WHEN ${catAlias}.branch_id IN (${ids.join(',')}) THEN ${catAlias}.branch_id ELSE ${own} END)` : own;
+}
+/** Sede fija del usuario (si tiene y está activa); null = puede trabajar en todas. */
+function userBranchId(db, userId) {
+  try {
+    const r = db.prepare('SELECT u.branch_id AS b FROM users u JOIN branches br ON br.id = u.branch_id AND br.active = 1 WHERE u.id = ?').get(Number(userId));
+    return r && r.b ? Number(r.b) : null;
+  } catch { return null; }
+}
+/** Fija la sede de la petición en curso (la de un usuario atado a una sede, aunque la app pida otra). */
+function forceBranch(req, branchId) {
+  const s = ctx.getStore();
+  if (s) { s.branchId = branchId; s.locked = true; }
+  req.branchId = branchId;
+}
 const listBranches = (db, all = false) => db.prepare(`SELECT * FROM branches ${all ? '' : 'WHERE active = 1'} ORDER BY sort_order, id`).all().map(mapBranch);
 
 /** Middleware: fija la sede activa de la petición. */
@@ -69,9 +101,12 @@ function currentBranch() { const s = ctx.getStore(); return (s && s.branchId) ||
  */
 function branchWhere(alias, q = {}) {
   const col = alias ? `COALESCE(${alias}.branch_id, 1)` : 'COALESCE(branch_id, 1)';
+  // Usuario atado a una sede: solo ve la suya, aunque pida "todas" u otra
+  const s = ctx.getStore();
+  if (s && s.locked) return { sql: ` AND ${col} = ?`, params: [s.branchId] };
   if (q && q.branch === 'all') return { sql: '', params: [] };
   const id = q && q.branch && Number(q.branch) > 0 ? Number(q.branch) : currentBranch();
   return { sql: ` AND ${col} = ?`, params: [id] };
 }
 
-module.exports = { ctx, initBranches, listBranches, mapBranch, branchMiddleware, currentBranch, branchWhere, invalidateCache };
+module.exports = { ctx, initBranches, listBranches, mapBranch, branchMiddleware, currentBranch, branchWhere, invalidateCache, activeBranchIds, originSql, userBranchId, forceBranch, parseLogo };

@@ -6,13 +6,21 @@ const { VIEWS, ACTIONS, PROFILES, resolvePerms, normalizeUserPerms, profileOf, e
 
 const router = Router();
 
-const SELECT = 'SELECT id, username, name, role, COALESCE(active, 1) AS active, profile, permissions FROM users';
+const SELECT = 'SELECT id, username, name, role, COALESCE(active, 1) AS active, profile, permissions, branch_id FROM users';
 
 function validUsername(u) {
   return /^[a-z0-9._-]{3,30}$/.test(u);
 }
 function mapUser(r) {
-  return { id: r.id, username: r.username, name: r.name, role: r.role, active: Boolean(r.active), profile: profileOf(r), perms: resolvePerms(r) };
+  return { id: r.id, username: r.username, name: r.name, role: r.role, active: Boolean(r.active), profile: profileOf(r), perms: resolvePerms(r), branchId: r.branch_id ? Number(r.branch_id) : null };
+}
+/** Sede fija del usuario: undefined = no cambia, null = todas las sedes, número = esa sede (debe existir y estar activa). */
+function readBranch(db, v) {
+  if (v === undefined) return undefined;
+  if (v === null || v === '' || Number(v) === 0) return null;
+  const b = db.prepare('SELECT id FROM branches WHERE id = ? AND active = 1').get(Number(v));
+  if (!b) throw new Error('Esa sede no existe o está inactiva');
+  return b.id;
 }
 /** Usuario con su ficha de Personal (con ella ve "Mi cuenta": su nómina, festivos, novedades y comprobantes). */
 function withEmployee(db, r) {
@@ -84,8 +92,10 @@ router.post('/', requireRole('admin'), (req, res) => {
     if (!e) return res.status(400).json({ error: 'No se encontró esa ficha en Personal' });
     if (e.userId) return res.status(400).json({ error: 'Esa ficha ya está vinculada a otro usuario' });
   }
-  const info = db.prepare('INSERT INTO users (username, password, name, role, active, profile, permissions) VALUES (?, ?, ?, ?, 1, ?, ?)')
-    .run(username, bcrypt.hashSync(password, 10), name, role, profile, permissions);
+  let branchId;
+  try { branchId = readBranch(db, req.body.branchId); } catch (e) { return res.status(400).json({ error: e.message }); }
+  const info = db.prepare('INSERT INTO users (username, password, name, role, active, profile, permissions, branch_id) VALUES (?, ?, ?, ?, 1, ?, ?, ?)')
+    .run(username, bcrypt.hashSync(password, 10), name, role, profile, permissions, branchId ?? null);
   const newId = Number(info.lastInsertRowid);
   // Ficha de Personal: así el usuario ve "Mi cuenta" (su nómina) desde el primer día
   try { linkEmployee(db, newId, req.body.employeeLink === undefined ? undefined : String(req.body.employeeLink)); } catch { /* validado arriba */ }
@@ -127,10 +137,12 @@ router.put('/:id', requireRole('admin'), (req, res) => {
         db.prepare('UPDATE users SET name = ?, role = ?, active = ?, profile = ?, permissions = ? WHERE id = ?').run(name, role, active, profile, permissions, id);
       }
       linkEmployee(db, id, req.body.employeeLink === undefined ? undefined : String(req.body.employeeLink));
+      const branchId = readBranch(db, req.body.branchId);
+      if (branchId !== undefined) db.prepare('UPDATE users SET branch_id = ? WHERE id = ?').run(branchId, id);
     })();
   } catch (e) { return res.status(400).json({ error: e.message }); }
   ensureCourierEmployee(db, id);
-  if (req.body.employeeLink !== undefined && req.app && req.app.io) req.app.io.emit('staff:updated', {});
+  if ((req.body.employeeLink !== undefined || req.body.branchId !== undefined) && req.app && req.app.io) req.app.io.emit('staff:updated', {});
   res.json(withEmployee(db, db.prepare(`${SELECT} WHERE id = ?`).get(id)));
 });
 

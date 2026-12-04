@@ -217,7 +217,7 @@ agentRouter.post('/poll', agentAuth, async (req, res) => {
   const answer = () => {
     const a = db.prepare('SELECT scan_requested FROM print_agents WHERE id = ?').get(req.agent.id);
     const jobs = P.claimJobs(db, req.agent.id, 10, { usb: P.agentSupportsUsb(info.version) });
-    return { jobs, scan: Boolean(a && a.scan_requested) && !Array.isArray(b.scan), agentVersion: P.AGENT_VERSION, printers: P.listPrinters(db).filter(p => p.active).map(p => ({ id: p.id, conn: p.conn, winName: p.winName, ip: p.ip, port: p.port, name: p.name })) };
+    return { jobs, scan: Boolean(a && a.scan_requested) && !Array.isArray(b.scan), agentVersion: P.AGENT_VERSION, printers: P.listPrinters(db).filter(p => p.active).filter(P.agentServes(db, req.agent.id)).map(p => ({ id: p.id, conn: p.conn, winName: p.winName, ip: p.ip, port: p.port, name: p.name })) };
   };
   let out = answer();
   if (out.jobs.length || out.scan || b.nowait) return res.json(out);

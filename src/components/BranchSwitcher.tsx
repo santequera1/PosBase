@@ -20,8 +20,16 @@ export const BranchSwitcher = ({ compact }: { compact?: boolean }) => {
     document.addEventListener('mousedown', h);
     return () => document.removeEventListener('mousedown', h);
   }, [open]);
+  const locked = useStore(s => s.branchLocked);
   if (branches.length < 2) return null;
   const cur = branches.find(b => b.id === branchId) || branches[0];
+  // Usuario atado a una sede (p. ej. la cajera de la heladería): ve en qué sede está, sin poder cambiarse
+  if (locked) return (
+    <span className={cn('flex items-center gap-1.5 rounded-xl border border-brand-primary/20 bg-brand-card text-brand-dark font-semibold', compact ? 'px-2 py-1.5 text-xs' : 'px-3 py-1.5 text-sm')} title="Tu usuario trabaja en esta sede" data-branch-current={cur?.id} data-branch-locked>
+      <Building2 size={compact ? 14 : 16} className="text-brand-primary shrink-0" />
+      <span className="truncate max-w-[110px] sm:max-w-[160px]">{cur?.name}</span>
+    </span>
+  );
   const choose = async (id: number) => {
     setOpen(false);
     if (id === branchId) return;

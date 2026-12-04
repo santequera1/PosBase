@@ -7,14 +7,15 @@ import { type ReceiptDesign, type RasterLogo, receiptLogoHtml, thanksText } from
 const escHtml = (v: any) => String(v ?? '').replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c] as string));
 
 /** Diseño vigente del recibo (o el que se está editando, para la vista previa). */
-function receiptCfg(o: PrintOptions) {
+function receiptCfg(o: PrintOptions, branchLogo?: RasterLogo | null) {
   const s = useStore.getState();
-  return { d: o.design || s.receiptDesign, logo: o.logo !== undefined ? o.logo : s.receiptLogo, footer: o.footer !== undefined ? o.footer : s.receiptFooter };
+  // Logo: el que se está editando (vista previa), el propio de la sede del pedido o el del negocio
+  return { d: o.design || s.receiptDesign, logo: o.logo !== undefined ? o.logo : (branchLogo || s.receiptLogo), footer: o.footer !== undefined ? o.footer : s.receiptFooter };
 }
 
 /** Encabezado del recibo según Configuración → Recibos: logo, nombre, eslogan, texto extra, NIT, dirección y teléfono. */
 export function receiptHeaderHtml(biz: ReturnType<typeof getBusinessInfo>, o: PrintOptions = {}): string {
-  const { d, logo } = receiptCfg(o);
+  const { d, logo } = receiptCfg(o, biz.logo);
   return `${receiptLogoHtml(d, logo)}
         <p class="font-bold" style="font-size: 10px; letter-spacing: 0.2px;">${escHtml(biz.name)}</p>
         ${d.showSlogan && biz.slogan ? `<p class="font-bold" style="font-size: 9.5px;">${escHtml(biz.slogan.toUpperCase())}</p>` : ''}

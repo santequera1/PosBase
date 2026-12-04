@@ -214,7 +214,7 @@ export interface Driver {
   available: boolean;
 }
 
-export interface Branch { id: number; name: string; address: string; phone: string; invoicePrefix: string; color: string; active: boolean }
+export interface Branch { id: number; name: string; address: string; phone: string; invoicePrefix: string; color: string; active: boolean; receiptLogo?: RasterLogo | null }
 
 export interface Branding {
   logoUrl: string;
@@ -347,6 +347,10 @@ interface AppState {
   hiddenViews: string[];
   branches: Branch[];
   branchId: number;
+  /** El usuario está atado a una sede (no puede cambiarse de sede) */
+  branchLocked: boolean;
+  /** Sede de origen de cada categoría (qué sede prepara sus productos): { categoryId: branchId | null } */
+  categoryBranch: Record<number, number | null>;
   loadBranches: () => Promise<void>;
   setBranch: (id: number) => Promise<void>;
   setHiddenViews: (v: string[]) => void;
@@ -453,6 +457,8 @@ export const useStore = create<AppState>((set, get) => ({
   hiddenViews: [],
   branches: [],
   branchId: Number((typeof localStorage !== 'undefined' && localStorage.getItem('pos-branch')) || 1),
+  branchLocked: false,
+  categoryBranch: {},
   setHiddenViews: (v) => set({ hiddenViews: v }),
 
   loginWithCredentials: async (username, password) => {
@@ -833,8 +839,8 @@ export const useStore = create<AppState>((set, get) => ({
   loadBranches: async () => {
     try {
       const r = await api.getBranches();
-      set({ branches: r.branches || [], branchId: r.current || 1 });
-      try { if ((r.branches || []).length > 1) localStorage.setItem('pos-branch', String(r.current)); } catch { /* sin almacenamiento */ }
+      set({ branches: r.branches || [], branchId: r.current || 1, branchLocked: Boolean(r.locked), categoryBranch: Object.fromEntries((r.categories || []).map((c: any) => [c.id, c.branchId ?? null])) });
+      try { if ((r.branches || []).length > 1 || r.locked) localStorage.setItem('pos-branch', String(r.current)); } catch { /* sin almacenamiento */ }
     } catch { /* sin sedes */ }
   },
 

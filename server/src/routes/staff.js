@@ -29,7 +29,7 @@ const UNIT_LABEL = { monthly: 'mes', biweekly: 'quincena', per_shift: 'turnos', 
 
 const EMP_SELECT = `SELECT id, user_id AS userId, name, document, phone, email, position, pay_mode AS payMode, base_amount AS baseAmount,
   start_date AS startDate, active, notes, created_at AS createdAt, hours_per_day AS hoursPerDay, overtime, legal_deductions AS legalDeductions,
-  transport_allowance AS transportAllowance, COALESCE(tip_points, 1) AS tipPoints, COALESCE(bank_account, '') AS bankAccount FROM employees`;
+  transport_allowance AS transportAllowance, COALESCE(tip_points, 1) AS tipPoints, COALESCE(bank_account, '') AS bankAccount, branch_id AS branchId FROM employees`;
 const ATT_SELECT = `SELECT a.id, a.employee_id AS employeeId, e.name AS employeeName, a.date, a.check_in AS checkIn, a.check_out AS checkOut,
   a.hours, a.shift_id AS shiftId, a.source, a.notes FROM attendance a JOIN employees e ON e.id = a.employee_id`;
 const TIP_SELECT = `SELECT t.id, t.date, t.employee_id AS employeeId, e.name AS employeeName, t.amount, t.method, t.shift_id AS shiftId, t.notes, t.created_at AS createdAt
@@ -84,12 +84,14 @@ function employeePayload(body, cur = {}) {
     legalDeductions: body.legalDeductions !== undefined ? (body.legalDeductions ? 1 : 0) : (cur.legalDeductions ? 1 : 0),
     transportAllowance: body.transportAllowance !== undefined ? (body.transportAllowance ? 1 : 0) : (cur.transportAllowance ? 1 : 0),
     tipPoints: body.tipPoints !== undefined && body.tipPoints !== '' && body.tipPoints !== null ? Math.min(100, Math.max(0, Number(body.tipPoints) || 0)) : (cur.tipPoints !== undefined ? Number(cur.tipPoints) : 1),
+    // Sede donde trabaja (vacío = todas o la de su usuario): así cada sede ve solo a sus meseros y domiciliarios
+    branchId: body.branchId !== undefined ? (Number(body.branchId) > 0 ? Math.round(Number(body.branchId)) : null) : (cur.branchId ?? null),
   };
 }
 
 function insertEmployee(db, p) {
-  return db.prepare(`INSERT INTO employees (user_id, name, document, phone, email, position, pay_mode, base_amount, start_date, active, notes, hours_per_day, overtime, legal_deductions, transport_allowance, tip_points, bank_account)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(p.userId, p.name, p.document, p.phone, p.email, p.position, p.payMode, p.baseAmount, p.startDate, p.active, p.notes, p.hoursPerDay, p.overtime, p.legalDeductions, p.transportAllowance, p.tipPoints, p.bankAccount);
+  return db.prepare(`INSERT INTO employees (user_id, name, document, phone, email, position, pay_mode, base_amount, start_date, active, notes, hours_per_day, overtime, legal_deductions, transport_allowance, tip_points, bank_account, branch_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(p.userId, p.name, p.document, p.phone, p.email, p.position, p.payMode, p.baseAmount, p.startDate, p.active, p.notes, p.hoursPerDay, p.overtime, p.legalDeductions, p.transportAllowance, p.tipPoints, p.bankAccount, p.branchId ?? null);
 }
 
 /* ------------------------------------------------------------------ */
@@ -149,8 +151,8 @@ router.put('/employees/:id', ADMIN, (req, res) => {
   if (p.name.length < 2) return res.status(400).json({ error: 'El nombre es requerido' });
   if (!PAY_MODES.includes(p.payMode)) return res.status(400).json({ error: 'Modalidad de pago inválida' });
   db.prepare(`UPDATE employees SET user_id = ?, name = ?, document = ?, phone = ?, email = ?, position = ?, pay_mode = ?, base_amount = ?, start_date = ?, active = ?, notes = ?,
-    hours_per_day = ?, overtime = ?, legal_deductions = ?, transport_allowance = ?, tip_points = ?, bank_account = ? WHERE id = ?`)
-    .run(p.userId, p.name, p.document, p.phone, p.email, p.position, p.payMode, p.baseAmount, p.startDate, p.active, p.notes, p.hoursPerDay, p.overtime, p.legalDeductions, p.transportAllowance, p.tipPoints, p.bankAccount, id);
+    hours_per_day = ?, overtime = ?, legal_deductions = ?, transport_allowance = ?, tip_points = ?, bank_account = ?, branch_id = ? WHERE id = ?`)
+    .run(p.userId, p.name, p.document, p.phone, p.email, p.position, p.payMode, p.baseAmount, p.startDate, p.active, p.notes, p.hoursPerDay, p.overtime, p.legalDeductions, p.transportAllowance, p.tipPoints, p.bankAccount, p.branchId ?? null, id);
   emitStaff(req);
   res.json(mapEmp(db.prepare(`${EMP_SELECT} WHERE id = ?`).get(id)));
 });

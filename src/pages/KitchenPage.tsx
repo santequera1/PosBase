@@ -94,6 +94,8 @@ const KitchenPage = () => {
                   <div key={t.key} className="rounded-xl bg-white text-brand-dark shadow-lg overflow-hidden">
                     <div className="px-3 py-2 bg-brand-card flex items-center justify-between gap-2">
                       <div className="min-w-0">
+                        {/* Pedido de otra sede (el helado de una mesa del restaurante): hay que llevarlo allá */}
+                        {(t as any).fromBranch && <p className="inline-block mb-0.5 px-2 py-0.5 rounded-md bg-brand-dark text-white text-[10px] font-bold uppercase tracking-wide" data-kitchen-from={(t as any).fromBranch}>Para {(t as any).fromBranch}</p>}
                         <p className="font-bold text-base leading-tight truncate">{t.type === 'dine-in' ? `Mesa ${t.tableLabel || '?'}` : t.label || t.customerName}</p>
                         <p className="text-[11px] text-brand-muted">{TYPE_LABEL[t.type]}{t.channel && t.channel !== 'local' ? ` · ${CHANNEL_LABEL[t.channel as Channel]}` : ''} · comanda #{t.batch} · pedido #{t.orderId}{t.waiterName ? ` · ${t.waiterName}` : ''}</p>
                       </div>

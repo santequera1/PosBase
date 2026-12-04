@@ -588,7 +588,8 @@ function periodRange(k: string, custom: { from: string; to: string }) {
 }
 
 export const ProfitTab = () => {
-  const branches = useStore(s => s.branches);
+  const allBranches = useStore(s => s.branches), branchLocked = useStore(s => s.branchLocked);
+  const branches = branchLocked ? [] : allBranches;
   const [period, setPeriod] = useState('month');
   const [custom, setCustom] = useState({ from: `${getColombiaTodayStr().slice(0, 7)}-01`, to: getColombiaTodayStr() });
   const [branch, setBranch] = useState('');

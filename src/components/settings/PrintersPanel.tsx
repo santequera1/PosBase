@@ -204,7 +204,7 @@ export const PrintersPanel = () => {
               <li key={a.id} className="px-3 py-2.5 space-y-1.5">
                 <div className="flex items-center gap-2 flex-wrap">
                   {a.online ? <Wifi size={15} className="text-emerald-600" /> : <WifiOff size={15} className="text-red-500" />}
-                  <span className="text-sm font-semibold text-brand-dark">{a.name}</span>
+                  <span className="text-sm font-semibold text-brand-dark">{a.name}{branchesAll.length > 1 && <span className="ml-1.5 text-[10px] px-1.5 py-0.5 rounded-full bg-brand-card text-brand-dark font-bold" data-agent-branch>{branchesAll.find(b => b.id === a.branchId)?.name || 'Sede'}</span>}</span>
                   <span className={cn('text-[10px] px-2 py-0.5 rounded-full font-bold', a.online ? 'bg-emerald-100 text-emerald-800' : 'bg-red-100 text-red-700')} data-agent-status={a.online ? 'online' : 'offline'}>{a.online ? 'En línea' : 'Desconectado'}</span>
                   <span className="text-[11px] text-muted-foreground">{a.info?.hostname ? `${a.info.hostname} · v${a.info.version} · ` : ''}{a.info?.localIps?.length ? `red del computador: ${a.info.localIps.join(', ')} · ` : ''}visto {ago(a.lastSeen)}</span>
                   {a.info?.version && !agentHasUsb(a.info.version) && <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold" data-agent-old title="Instálalo de nuevo en ese computador con el botón Instalar agente">Versión vieja: no imprime por USB ni se actualiza sola</span>}

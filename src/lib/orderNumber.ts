@@ -24,5 +24,7 @@ export function getBusinessInfo(branchId?: number) {
     taxLabel: s.taxType === 'iva' ? 'IVA' : s.taxType === 'inc' ? 'INC' : '',
     deliveryUntaxedFrom: s.deliveryFeeUntaxedFrom || '',
     dianResolution: s.dianResolution || '',
+    /** Logo propio de la sede (p. ej. el de la heladería); null = el del negocio */
+    logo: many && br && br.receiptLogo ? br.receiptLogo : null,
   };
 }

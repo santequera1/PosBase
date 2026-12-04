@@ -20,7 +20,9 @@ const INFO_TABS = [['methods', 'Medios de pago'], ['rooms', 'Salones'], ['cancel
 
 export const VentasTab = ({ period, setPeriod, shifts, selectedId, onSelect }: { period: Period; setPeriod: (p: Period) => void; shifts: any[]; selectedId: number | null; onSelect: (id: number | null) => void }) => {
   const customers = useStore(s => s.customers);
-  const branches = useStore(s => s.branches);
+  // Usuario atado a una sede: sin filtro de sede (solo ve la suya)
+  const allBranches = useStore(s => s.branches), branchLocked = useStore(s => s.branchLocked);
+  const branches = branchLocked ? [] : allBranches;
   const [f, setF] = useState<Record<string, string>>({ status: '', type: '', waiter: '', customer: '', method: '', table: '', invoiced: '' });
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState(false);

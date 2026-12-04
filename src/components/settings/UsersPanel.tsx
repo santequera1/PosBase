@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Plus, Edit2, Trash2, X, KeyRound, UserX, UserCheck, Check, Info, IdCard } from 'lucide-react';
+import { Plus, Edit2, Trash2, X, KeyRound, UserX, UserCheck, Check, Info, IdCard, Building2 } from 'lucide-react';
 import { api } from '@/lib/api';
 import { useStore } from '@/store/useStore';
 import { cn } from '@/lib/utils';
@@ -14,6 +14,8 @@ interface AppUser {
   profile: ProfileKey;
   perms: { views: string[]; actions: string[] };
   employee?: { id: number; name: string } | null;
+  /** Sede donde trabaja (null = todas) */
+  branchId?: number | null;
 }
 
 const INPUT = 'w-full px-3.5 py-2.5 rounded-lg border border-input bg-card text-sm font-sans outline-none focus:ring-2 focus:ring-primary/20';
@@ -34,12 +36,13 @@ const PermCheck = ({ checked, disabled, onChange, icon: Icon, label, description
 
 const UsersPanel = () => {
   const me = useStore(s => s.user);
+  const branches = useStore(s => s.branches);
   const [users, setUsers] = useState<AppUser[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState<AppUser | null>(null);
-  const [form, setForm] = useState({ username: '', name: '', password: '', profile: 'cashier' as ProfileKey, views: [] as string[], actions: [] as string[], employeeLink: 'auto' });
+  const [form, setForm] = useState({ username: '', name: '', password: '', profile: 'cashier' as ProfileKey, views: [] as string[], actions: [] as string[], employeeLink: 'auto', branchId: '' });
   const [initialLink, setInitialLink] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
@@ -66,7 +69,7 @@ const UsersPanel = () => {
   const openCreate = () => {
     setEditing(null);
     const t = PROFILES.find(x => x.key === 'cashier')!;
-    setForm({ username: '', name: '', password: '', profile: 'cashier', views: [...t.views], actions: [...t.actions], employeeLink: 'auto' });
+    setForm({ username: '', name: '', password: '', profile: 'cashier', views: [...t.views], actions: [...t.actions], employeeLink: 'auto', branchId: '' });
     setInitialLink('auto');
     setError('');
     setShowForm(true);
@@ -76,7 +79,7 @@ const UsersPanel = () => {
     // Sin ficha: se propone la ficha libre con su mismo nombre (si existe)
     const current = u.employee ? String(u.employee.id) : '';
     const same = !u.employee && freeEmployees.find(e => norm(e.name) === norm(u.name));
-    setForm({ username: u.username, name: u.name, password: '', profile: u.profile, views: [...(u.perms?.views || [])], actions: [...(u.perms?.actions || [])], employeeLink: same ? String(same.id) : current });
+    setForm({ username: u.username, name: u.name, password: '', profile: u.profile, views: [...(u.perms?.views || [])], actions: [...(u.perms?.actions || [])], employeeLink: same ? String(same.id) : current, branchId: u.branchId ? String(u.branchId) : '' });
     setInitialLink(current);
     setError('');
     setShowForm(true);
@@ -87,6 +90,7 @@ const UsersPanel = () => {
     setError('');
     try {
       const payload: any = { name: form.name, profile: form.profile, permissions: { views: form.views, actions: form.actions } };
+      if (branches.length > 1) payload.branchId = form.branchId ? Number(form.branchId) : null;
       if (!editing || form.employeeLink !== initialLink) payload.employeeLink = form.employeeLink === '' ? 'none' : form.employeeLink;
       if (editing) {
         const updated = await api.updateUser(editing.id, { ...payload, password: form.password || undefined });
@@ -149,7 +153,7 @@ const UsersPanel = () => {
                   <div className={cn('w-9 h-9 rounded-full flex items-center justify-center shrink-0', PROFILE_CLASS[u.profile] || PROFILE_CLASS.custom)}><Icon size={18} /></div>
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-semibold text-brand-dark truncate">{u.name} {isMe && <span className="text-[10px] text-muted-foreground font-normal">(tú)</span>}</p>
-                    <p className="text-[11px] text-muted-foreground truncate"><span className="font-mono">@{u.username}</span> · <span className="font-semibold">{PROFILE_LABEL[u.profile] || u.profile}</span>{!u.active && ' · Desactivado'}</p>
+                    <p className="text-[11px] text-muted-foreground truncate"><span className="font-mono">@{u.username}</span> · <span className="font-semibold">{PROFILE_LABEL[u.profile] || u.profile}</span>{branches.length > 1 && <> · <span className="font-semibold" data-user-branch>{branches.find(b => b.id === u.branchId)?.name || 'Todas las sedes'}</span></>}{!u.active && ' · Desactivado'}</p>
                     <p className="text-[10px] text-muted-foreground truncate" title={viewLabels}>{viewLabels}{u.role !== 'admin' && u.perms?.actions.length ? ` · puede: ${ACTIONS.filter(a => u.perms.actions.includes(a.key)).map(a => a.label.toLowerCase()).join(', ')}` : ''}</p>
                     <p className={cn('text-[10px] font-semibold truncate flex items-center gap-1', u.employee ? 'text-emerald-700' : 'text-muted-foreground')} data-user-my-account={u.employee ? 'si' : 'no'}><IdCard size={11} className="shrink-0" />{u.employee ? `Ve "Mi cuenta" (su nómina): ficha de ${u.employee.name}` : u.profile === 'waiter' ? 'Sin ficha en Personal: no ve "Mi cuenta" y sus mesas pueden quedar sin mesero (edítalo y elige su ficha)' : 'Sin ficha en Personal: no ve "Mi cuenta"'}</p>
                   </div>
@@ -189,6 +193,17 @@ const UsersPanel = () => {
                 <input value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} placeholder="María Pérez" className={INPUT} />
               </div>
             </div>
+
+            {branches.length > 1 && (
+              <div data-form-branch>
+                <label className="text-xs font-medium text-muted-foreground mb-1 flex items-center gap-1"><Building2 size={12} /> Sede donde trabaja</label>
+                <select value={form.branchId} onChange={e => setForm({ ...form, branchId: e.target.value })} className={INPUT} data-user-branch-select>
+                  <option value="">Todas las sedes (puede cambiarse de sede arriba)</option>
+                  {branches.filter(b => b.active).map(b => <option key={b.id} value={String(b.id)}>Solo {b.name}</option>)}
+                </select>
+                <p className="text-[10px] text-muted-foreground mt-1">{form.branchId ? 'Siempre trabaja en esa sede: su caja, sus mesas, su cocina y sus ventas. No puede cambiarse de sede.' : 'Elige una sede para el personal propio de cada local (por ejemplo, la cajera de la heladería).'}</p>
+              </div>
+            )}
 
             <div data-form-employee>
               <label className="text-xs font-medium text-muted-foreground mb-1 flex items-center gap-1"><IdCard size={12} /> Ficha en Personal (para ver "Mi cuenta (nómina)")</label>
