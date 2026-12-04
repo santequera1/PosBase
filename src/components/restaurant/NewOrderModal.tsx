@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Users, Phone, MapPin, Bike, Clock, MessageSquare, UserRound, Banknote } from 'lucide-react';
 import { useStore, type Order, type OrderType } from '@/store/useStore';
 import { api } from '@/lib/api';
@@ -42,12 +42,22 @@ export const NewOrderModal = ({ type, tableId, tableLabel, onClose, onCreated, a
   const [people, setPeople] = useState('2');
   // Si quien abre la mesa es un mesero con cuenta propia, queda asignado de una vez. Si su usuario no está unido a su
   // ficha de Personal, se toma la ficha libre con su mismo nombre (así una mesera nueva no queda "sin asignar")
-  const [waiterId, setWaiterId] = useState<number>(() => {
+  const myWaiterId = () => {
     const ws = waiters as Array<{ id: number; name: string; userId?: number | null }>;
     const norm = (s?: string) => String(s || '').trim().toLowerCase();
     const mine = ws.find(w => user?.id && w.userId === user.id) || (user?.name ? ws.find(w => !w.userId && norm(w.name) === norm(user.name)) : undefined);
     return mine?.id || 0;
-  });
+  };
+  const [waiterId, setWaiterId] = useState<number>(myWaiterId);
+  // En el celular la página se recarga al volver a abrirla: si la lista de meseros llega con la ventana ya abierta, se
+  // escoge en ese momento (antes la mesa quedaba sin mesero). Si la persona ya eligió a mano, no se cambia
+  const waiterTouched = useRef(false);
+  useEffect(() => {
+    if (waiterTouched.current || waiterId) return;
+    const id = myWaiterId();
+    if (id) setWaiterId(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waiters, user?.id]);
   const [label, setLabel] = useState('');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -111,11 +121,11 @@ export const NewOrderModal = ({ type, tableId, tableLabel, onClose, onCreated, a
               </div></div>
             <div className="sm:col-span-2"><label className={cn(LABEL, 'flex items-center gap-1')}><UserRound size={12} /> Mesero</label>
               {waiters.length ? (
-                <NiceSelect value={String(waiterId)} onChange={e => setWaiterId(Number(e.target.value))} className={INPUT} data-waiter-select>
+                <NiceSelect value={String(waiterId)} onChange={e => { waiterTouched.current = true; setWaiterId(Number(e.target.value)); }} className={INPUT} data-waiter-select>
                   <option value="0">Sin asignar</option>
                   {waiters.map(w => <option key={w.id} value={String(w.id)}>{w.name}</option>)}
                 </NiceSelect>
-              ) : <p className="text-[10px] text-muted-foreground">Crea los meseros en Personal para poder asignarlos.</p>}
+              ) : <p className="text-[10px] text-muted-foreground" data-waiters-empty>{restaurant ? 'Crea los meseros en Personal para poder asignarlos.' : 'Cargando meseros…'}</p>}
             </div>
             <div><label className={LABEL}>Cliente (opcional)</label><input value={name} onChange={e => setName(e.target.value)} placeholder="Nombre para la cuenta" className={INPUT} /></div>
             <div><label className={LABEL}>Etiqueta (opcional)</label><input value={label} onChange={e => setLabel(e.target.value)} placeholder="Ej. Cumpleaños, reserva Ana..." className={INPUT} /></div>

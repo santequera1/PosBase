@@ -125,6 +125,15 @@ function employee(db, id) {
   if (!id) return null;
   return db.prepare('SELECT id, name, position FROM employees WHERE id = ?').get(Number(id)) || null;
 }
+/** Ficha de Personal de un usuario: la unida a él o, si no tiene, la ficha activa sin usuario con su mismo nombre. */
+function ownEmployee(db, user) {
+  if (!user || !user.id) return null;
+  const linked = db.prepare('SELECT id, name, position FROM employees WHERE user_id = ? AND active = 1 ORDER BY id LIMIT 1').get(user.id);
+  if (linked) return linked;
+  const norm = s => String(s || '').trim().toLowerCase();
+  if (!norm(user.name)) return null;
+  return db.prepare('SELECT id, name, position FROM employees WHERE user_id IS NULL AND active = 1').all().find(e => norm(e.name) === norm(user.name)) || null;
+}
 
 /* =================== Configuración =================== */
 router.get('/config', (req, res) => {
@@ -268,7 +277,9 @@ function createOrder(db, b, user) {
   const custName = String(c.name || '').trim() || (type === 'dine-in' ? 'Consumidor Final' : (String(b.label || '').trim() || 'Consumidor Final'));
   if (type === 'delivery' && !String(c.address || '').trim()) return { status: 400, error: 'El domicilio necesita una dirección' };
   const customerId = upsertCustomer(db, { ...c, name: custName }, c.saveCustomer !== false && type !== 'dine-in');
-  const waiter = employee(db, b.waiterId);
+  // Mesa que abre un mesero sin mesero escogido (p. ej. el celular recargó la página y la lista de meseros todavía no
+  // había llegado): queda a su nombre, con la ficha unida a su usuario o, si no está unida, la ficha libre con su mismo nombre
+  const waiter = employee(db, b.waiterId) || (type === 'dine-in' && user && user.profile === 'waiter' ? ownEmployee(db, user) : null);
   const driver = employee(db, b.driverId);
   const channel = CHANNEL_IDS.includes(b.channel) ? b.channel : 'local';
   const deliveryFee = type === 'delivery' ? Math.max(0, Math.round(Number(b.deliveryFee ?? cfg.deliveryFee) || 0)) : 0;

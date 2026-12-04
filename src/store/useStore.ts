@@ -526,6 +526,9 @@ export const useStore = create<AppState>((set, get) => ({
 
   initialize: async () => {
     get().refreshMe();
+    // Meseros, domiciliarios y ajustes del restaurante desde el arranque (no al final): en el celular la página se recarga
+    // al volver a abrirla y el mesero alcanzaba a abrir una mesa antes de que llegara la lista de meseros
+    get().loadRestaurantConfig();
     try {
       const [categories, products, customers, orders, settings, drivers, shift] = await Promise.all([
         api.getCategories().catch(() => []),
@@ -566,7 +569,6 @@ export const useStore = create<AppState>((set, get) => ({
         initialized: true,
       });
       applyBranding(get().branding, get().businessName);
-      get().loadRestaurantConfig();
       get().loadBranches();
     } catch (err) {
       console.error('Error initializing data:', err);
