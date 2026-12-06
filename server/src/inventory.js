@@ -7,6 +7,10 @@
  *    la contabilidad (costo de ventas con inventario permanente) y los informes.
  *  - Al vender (cuando el producto sale a cocina o se cobra en el POS) se descuentan los ingredientes del stock;
  *    al anular la venta se devuelven. Compras, mermas, ajustes y conteos quedan en ingredient_movements.
+ *  - Preparación (receta por tanda, ej. masa de churros): un ingrediente con su receta y lo que rinde una tanda
+ *    (batch_yield, en la unidad del ingrediente). Su costo sale solo de la receta y, si no lleva stock propio, al vender
+ *    un producto que la usa se descuentan sus ingredientes en proporción (también si una preparación lleva otra).
+ *    Las sub-recetas viejas (sin rendimiento) solo informan el costo, como antes.
  */
 const UNITS = ['unid', 'kg', 'g', 'l', 'ml', 'lb', 'oz'];
 const KINDS = { compra: 'Compra', venta: 'Venta', devolucion: 'Devolución por anulación', ajuste: 'Ajuste', merma: 'Merma / pérdida', conteo: 'Conteo de inventario', inicial: 'Stock inicial' };
@@ -64,16 +68,19 @@ function initInventory(db) {
   `);
   // Costo unitario del producto al momento de la venta (para que la ganancia histórica no cambie con los precios nuevos)
   if (!db.prepare('PRAGMA table_info(order_items)').all().some(c => c.name === 'unit_cost')) db.exec('ALTER TABLE order_items ADD COLUMN unit_cost REAL');
+  // Lo que rinde una tanda de la preparación (en la unidad del ingrediente); vacío = no es preparación
+  if (!db.prepare('PRAGMA table_info(ingredients)').all().some(c => c.name === 'batch_yield')) db.exec('ALTER TABLE ingredients ADD COLUMN batch_yield REAL');
 }
 
 const round2 = n => Math.round(n * 1000) / 1000;
 const today = db => db.prepare("SELECT date('now', '-5 hours') AS d").get().d;
 
 const ING_SELECT = `SELECT i.id, i.name, i.category, i.unit, i.cost, i.waste_pct AS wastePct, i.stock, i.min_stock AS minStock, i.track_stock AS trackStock,
-  i.supplier_id AS supplierId, s.name AS supplierName, i.notes, i.active, i.created_at AS createdAt,
-  (SELECT COUNT(*) FROM recipe_items r WHERE r.ingredient_id = i.id) AS usedIn
+  i.supplier_id AS supplierId, s.name AS supplierName, i.notes, i.active, i.created_at AS createdAt, i.batch_yield AS batchYield,
+  (SELECT COUNT(*) FROM recipe_items r WHERE r.ingredient_id = i.id) AS usedIn,
+  (SELECT COUNT(*) FROM ingredient_components c WHERE c.component_id = i.id) AS usedInPreps
   FROM ingredients i LEFT JOIN suppliers s ON s.id = i.supplier_id`;
-const mapIng = r => r && ({ ...r, trackStock: Boolean(r.trackStock), active: Boolean(r.active), low: Boolean(r.trackStock) && r.stock <= (r.minStock || 0) });
+const mapIng = r => r && ({ ...r, trackStock: Boolean(r.trackStock), active: Boolean(r.active), isPrep: r.batchYield > 0, low: Boolean(r.trackStock) && r.stock <= (r.minStock || 0) });
 
 /** Costo efectivo por unidad del ingrediente incluyendo la merma. */
 const effCost = i => (i.cost || 0) * (1 + (i.waste_pct ?? i.wastePct ?? 0) / 100);
@@ -90,8 +97,58 @@ function syncProductCost(db, productId) {
   const has = db.prepare('SELECT COUNT(*) AS c FROM recipe_items WHERE product_id = ?').get(productId).c;
   if (has) db.prepare('UPDATE products SET cost = ? WHERE id = ?').run(Math.round(recipeCost(db, productId)), productId);
 }
-function syncCostsForIngredient(db, ingredientId) {
+/** Rendimiento de una preparación (null si no es preparación). */
+const prepYield = (db, ingredientId) => { const r = db.prepare('SELECT batch_yield AS y FROM ingredients WHERE id = ?').get(ingredientId); return r && r.y > 0 ? r.y : null; };
+/** Costo por unidad de una preparación: costo de la tanda ÷ lo que rinde. */
+function prepUnitCost(db, ingredientId) {
+  const y = prepYield(db, ingredientId);
+  if (!y) return null;
+  const batch = db.prepare('SELECT c.quantity, i.cost, i.waste_pct FROM ingredient_components c JOIN ingredients i ON i.id = c.component_id WHERE c.ingredient_id = ?').all(ingredientId)
+    .reduce((a, r) => a + r.quantity * effCost(r), 0);
+  return Math.round((batch / y) * 10000) / 10000;
+}
+/**
+ * Un ingrediente cambió de costo: se recalculan las preparaciones que lo llevan (y las que llevan esas, hasta 5 niveles)
+ * y el costo de todos los productos afectados.
+ */
+function syncCostsForIngredient(db, ingredientId, depth = 0) {
   for (const r of db.prepare('SELECT DISTINCT product_id AS id FROM recipe_items WHERE ingredient_id = ?').all(ingredientId)) syncProductCost(db, r.id);
+  if (depth > 5) return;
+  for (const p of db.prepare('SELECT DISTINCT c.ingredient_id AS id FROM ingredient_components c JOIN ingredients i ON i.id = c.ingredient_id WHERE c.component_id = ? AND i.batch_yield > 0').all(ingredientId)) {
+    const cost = prepUnitCost(db, p.id);
+    if (cost === null) continue;
+    db.prepare('UPDATE ingredients SET cost = ? WHERE id = ?').run(cost, p.id);
+    syncCostsForIngredient(db, p.id, depth + 1);
+  }
+}
+/** ¿La preparación `prepId` llega a usar (directa o indirectamente) el ingrediente `componentId`? Evita recetas en círculo. */
+function usesIngredient(db, prepId, componentId, depth = 0) {
+  if (prepId === componentId) return true;
+  if (depth > 6) return true;
+  return db.prepare('SELECT component_id AS id FROM ingredient_components WHERE ingredient_id = ?').all(prepId).some(r => usesIngredient(db, r.id, componentId, depth + 1));
+}
+/**
+ * Guarda la receta de una preparación: lo que rinde una tanda y sus ingredientes (cantidades por tanda, en la unidad de cada
+ * ingrediente). Sin ingredientes deja de ser preparación. La preparación no lleva stock propio: al vender se descuentan sus ingredientes.
+ */
+function savePreparation(db, ingredientId, batchYield, items) {
+  const y = Number(batchYield);
+  const list = (items || []).map(i => ({ componentId: Number(i.componentId), quantity: Number(i.quantity) })).filter(i => i.componentId && i.quantity > 0);
+  if (list.length && !(y > 0)) throw new Error('Escribe cuánto rinde una tanda');
+  for (const i of list) {
+    if (!db.prepare('SELECT id FROM ingredients WHERE id = ?').get(i.componentId)) throw new Error('Un ingrediente de la receta no existe');
+    if (usesIngredient(db, i.componentId, ingredientId)) throw new Error('Una preparación no puede llevarse a sí misma (ni a otra que la lleve)');
+  }
+  db.transaction(() => {
+    db.prepare('DELETE FROM ingredient_components WHERE ingredient_id = ?').run(ingredientId);
+    const ins = db.prepare('INSERT INTO ingredient_components (ingredient_id, component_id, quantity) VALUES (?, ?, ?) ON CONFLICT(ingredient_id, component_id) DO UPDATE SET quantity = quantity + excluded.quantity');
+    for (const i of list) ins.run(ingredientId, i.componentId, i.quantity);
+    if (list.length) {
+      db.prepare('UPDATE ingredients SET batch_yield = ?, track_stock = 0 WHERE id = ?').run(y, ingredientId);
+      db.prepare('UPDATE ingredients SET cost = ? WHERE id = ?').run(prepUnitCost(db, ingredientId), ingredientId);
+    } else db.prepare('UPDATE ingredients SET batch_yield = NULL WHERE id = ?').run(ingredientId);
+    syncCostsForIngredient(db, ingredientId);
+  })();
 }
 
 /** Movimiento de inventario: cambia el stock (si se controla) y deja el registro. */
@@ -105,14 +162,31 @@ function move(db, ingredientId, quantity, kind, { orderId = null, unitCost = nul
   return after;
 }
 
+/**
+ * Descuenta `qty` de un ingrediente por una venta (con su merma). Si es una preparación sin stock propio, descuenta sus
+ * ingredientes en proporción a lo que rinde la tanda (y así con las preparaciones que lleve adentro).
+ */
+function consumeIngredient(db, ingredientId, qty, { orderId, user, via = '' }, depth = 0) {
+  const ing = db.prepare('SELECT id, name, waste_pct AS w, track_stock AS t, batch_yield AS y FROM ingredients WHERE id = ?').get(ingredientId);
+  if (!ing) return;
+  const gross = qty * (1 + (ing.w || 0) / 100);
+  if (ing.y > 0 && !ing.t && depth < 6) {
+    const comps = db.prepare('SELECT component_id AS id, quantity FROM ingredient_components WHERE ingredient_id = ?').all(ing.id);
+    if (comps.length) {
+      for (const c of comps) consumeIngredient(db, c.id, gross * (c.quantity / ing.y), { orderId, user, via: ing.name }, depth + 1);
+      return;
+    }
+  }
+  move(db, ing.id, -gross, 'venta', { orderId, user, notes: via ? `Preparación: ${via}` : '' });
+}
 /** Venta: descuenta los ingredientes de la receta de cada producto vendido. items = [{ productId, quantity }]. */
 function consumeForSale(db, orderId, items, user) {
   db.prepare('UPDATE order_items SET unit_cost = (SELECT COALESCE(p.cost, 0) FROM products p WHERE p.id = order_items.product_id) WHERE order_id = ? AND unit_cost IS NULL').run(orderId);
   for (const it of items || []) {
     const pid = Number(it.productId); if (!pid) continue;
     const qty = Math.max(0, Number(it.quantity) || 0); if (!qty) continue;
-    for (const r of db.prepare('SELECT r.ingredient_id AS id, r.quantity, i.waste_pct AS w FROM recipe_items r JOIN ingredients i ON i.id = r.ingredient_id WHERE r.product_id = ?').all(pid)) {
-      move(db, r.id, -(r.quantity * qty * (1 + (r.w || 0) / 100)), 'venta', { orderId, user });
+    for (const r of db.prepare('SELECT ingredient_id AS id, quantity FROM recipe_items WHERE product_id = ?').all(pid)) {
+      consumeIngredient(db, r.id, r.quantity * qty, { orderId, user });
     }
   }
 }
@@ -159,13 +233,19 @@ function profitability(db, { from, to, branchSql = '', branchParams = [] }) {
   };
 }
 
-/** Sub-receta de un ingrediente con el costo de cada componente (incluye su merma). */
+/**
+ * Sub-receta de un ingrediente con el costo de cada componente (incluye su merma).
+ * En una preparación las cantidades son por tanda: batchCost = costo de la tanda y cost = costo por unidad (tanda ÷ rinde).
+ */
 function componentsOf(db, ingredientId) {
-  const rows = db.prepare(`SELECT c.id, c.component_id AS componentId, c.quantity, i.name, i.unit, i.cost, i.waste_pct AS wastePct
+  const rows = db.prepare(`SELECT c.id, c.component_id AS componentId, c.quantity, i.name, i.unit, i.cost, i.waste_pct AS wastePct, i.batch_yield AS batchYield
     FROM ingredient_components c JOIN ingredients i ON i.id = c.component_id WHERE c.ingredient_id = ? ORDER BY i.name`).all(ingredientId)
-    .map(r => ({ ...r, lineCost: Math.round(r.quantity * effCost(r)) }));
-  return { items: rows, cost: Math.round(rows.reduce((a, r) => a + r.quantity * effCost(r), 0)) };
+    .map(r => ({ ...r, isPrep: r.batchYield > 0, lineCost: Math.round(r.quantity * effCost(r)) }));
+  const batch = rows.reduce((a, r) => a + r.quantity * effCost(r), 0);
+  const y = prepYield(db, ingredientId);
+  return { items: rows, batchYield: y, batchCost: Math.round(batch), cost: Math.round(y ? batch / y : batch) };
 }
 
 module.exports = {
-  componentsOf, UNITS, KINDS, initInventory, ING_SELECT, mapIng, effCost, recipeOf, recipeCost, syncProductCost, syncCostsForIngredient, move, consumeForSale, restoreForOrder, profitability };
+  componentsOf, UNITS, KINDS, initInventory, ING_SELECT, mapIng, effCost, recipeOf, recipeCost, syncProductCost, syncCostsForIngredient, move, consumeForSale, restoreForOrder, profitability,
+  savePreparation, prepUnitCost };

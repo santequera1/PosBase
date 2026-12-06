@@ -43,6 +43,8 @@ export const IngredientsTab = () => {
   const [q, setQ] = useState('');
   const [edit, setEdit] = useState<any | null>(null);
   const [detail, setDetail] = useState<number | null>(null);
+  // Recién creada una preparación se abre su receta por tanda
+  const [detailPrep, setDetailPrep] = useState(false);
   const [importing, setImporting] = useState(false);
   const load = () => api.getIngredients().then(setList).catch(e => toast.error(e.message));
   useEffect(() => { load(); }, []);
@@ -60,6 +62,7 @@ export const IngredientsTab = () => {
           <div className="relative flex-1 min-w-[200px]"><Search size={14} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-muted-foreground" /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Filtrar por ingrediente" className={cn(INPUT, 'pl-8')} /></div>
           <button onClick={exportXlsx} className="px-3 py-2 rounded-lg border border-border bg-white text-xs font-semibold flex items-center gap-1.5"><Download size={13} /> Excel</button>
           {canEdit && <button onClick={() => setImporting(true)} className="px-3 py-2 rounded-lg border border-border bg-white text-xs font-semibold flex items-center gap-1.5" data-ing-import><Upload size={13} /> Importar</button>}
+          {canEdit && <button onClick={() => setEdit({ prep: true })} className="px-3 py-2 rounded-lg border border-border bg-white text-xs font-semibold flex items-center gap-1.5" title="Algo que se prepara en la cocina con una receta por tanda: masas, bases, cremas, salsas" data-prep-new><ChefHat size={13} /> Nueva preparación</button>}
           {canEdit && <button onClick={() => setEdit({})} className="px-4 py-2 rounded-lg bg-brand-button text-brand-on-button text-xs font-bold flex items-center gap-1.5" data-ing-new><Plus size={14} /> Nuevo ingrediente</button>}
         </div>
         <div className="bg-card rounded-xl border border-border overflow-hidden">
@@ -68,28 +71,30 @@ export const IngredientsTab = () => {
               <thead className="bg-brand-card text-xs text-muted-foreground"><tr><th className="text-left px-4 py-2.5">Nombre</th><th className="text-left px-3 py-2.5">Unidad</th><th className="text-right px-3 py-2.5">Merma</th><th className="text-right px-3 py-2.5">Costo</th><th className="text-right px-3 py-2.5">Stock</th><th className="text-right px-4 py-2.5">Usado en</th></tr></thead>
               <tbody>{shown.map(i => (
                 <tr key={i.id} onClick={() => setDetail(i.id)} className="border-t border-border hover:bg-brand-card/50 cursor-pointer" data-ing-row={i.name}>
-                  <td className="px-4 py-2.5 font-semibold uppercase text-brand-dark">{i.name}</td>
+                  <td className="px-4 py-2.5 font-semibold uppercase text-brand-dark">{i.name}{i.isPrep && <span className="ml-1.5 align-middle text-[9px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold normal-case" data-ing-prep>Preparación</span>}</td>
                   <td className="px-3 py-2.5">{unitLabel(i.unit)}</td>
                   <td className="px-3 py-2.5 text-right">{i.wastePct ? `${i.wastePct} %` : '-'}</td>
                   <td className="px-3 py-2.5 text-right">{formatPrice(i.cost)}</td>
-                  <td className={cn('px-3 py-2.5 text-right font-semibold', i.trackStock && i.low ? 'text-red-700' : '')}>{i.trackStock ? `${fmtQty(i.stock)} ${unitLabel(i.unit)}` : '—'}{i.trackStock && i.low && <AlertTriangle size={12} className="inline ml-1" />}</td>
-                  <td className="px-4 py-2.5 text-right text-muted-foreground">{i.usedIn} prod.</td>
+                  <td className={cn('px-3 py-2.5 text-right font-semibold', i.trackStock && i.low ? 'text-red-700' : '')}>{i.trackStock ? `${fmtQty(i.stock)} ${unitLabel(i.unit)}` : i.isPrep ? <span className="text-[11px] font-normal text-muted-foreground">de sus ingredientes</span> : '—'}{i.trackStock && i.low && <AlertTriangle size={12} className="inline ml-1" />}</td>
+                  <td className="px-4 py-2.5 text-right text-muted-foreground">{i.usedIn} prod.{i.usedInPreps ? ` · ${i.usedInPreps} prep.` : ''}</td>
                 </tr>
               ))}</tbody>
             </table></div>
           )}
         </div>
       </div>
-      {edit && <IngredientForm ingredient={edit.id ? edit : null} categories={cats} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} />}
-      {detail && <IngredientDetail id={detail} categories={cats} onClose={() => { setDetail(null); load(); }} />}
+      {edit && <IngredientForm ingredient={edit.id ? edit : null} prep={Boolean(edit.prep)} categories={cats} onClose={() => setEdit(null)} onSaved={r => { const newPrep = edit.prep && r && r.id; setEdit(null); load(); if (newPrep) { setDetailPrep(true); setDetail(r.id); } }} />}
+      {detail && <IngredientDetail id={detail} startPrep={detailPrep} categories={cats} onClose={() => { setDetail(null); setDetailPrep(false); load(); }} />}
       {importing && <ImportIngredients onClose={() => setImporting(false)} onDone={() => { setImporting(false); load(); }} />}
     </div>
   );
 };
 
-const IngredientForm = ({ ingredient, categories, onClose, onSaved }: { ingredient: any | null; categories: string[]; onClose: () => void; onSaved: (i: any) => void }) => {
+const IngredientForm = ({ ingredient, categories, prep = false, onClose, onSaved }: { ingredient: any | null; categories: string[]; prep?: boolean; onClose: () => void; onSaved: (i: any) => void }) => {
   const [suppliers, setSuppliers] = useState<any[]>([]);
-  const [f, setF] = useState<any>(ingredient ? { ...ingredient, cost: String(ingredient.cost), wastePct: String(ingredient.wastePct || ''), minStock: String(ingredient.minStock || '') } : { name: '', category: categories[0] || '', unit: 'unid', cost: '', wastePct: '', stock: '', minStock: '', trackStock: true, supplierId: 0 });
+  // Preparación: su costo sale de la receta y no lleva stock propio (se descuentan sus ingredientes)
+  const isPrep = prep || Boolean(ingredient?.isPrep);
+  const [f, setF] = useState<any>(ingredient ? { ...ingredient, cost: String(ingredient.cost), wastePct: String(ingredient.wastePct || ''), minStock: String(ingredient.minStock || '') } : { name: '', category: categories[0] || '', unit: prep ? 'kg' : 'unid', cost: '', wastePct: '', stock: '', minStock: '', trackStock: !prep, supplierId: 0 });
   const set = (p: any) => setF((x: any) => ({ ...x, ...p }));
   useEffect(() => { api.getSuppliers().then(setSuppliers).catch(() => {}); }, []);
   const save = async () => {
@@ -100,30 +105,36 @@ const IngredientForm = ({ ingredient, categories, onClose, onSaved }: { ingredie
     } catch (e: any) { toast.error(e.message); }
   };
   return (
-    <Modal title={ingredient ? `Editar ${ingredient.name}` : 'Nuevo ingrediente'} onClose={onClose}>
+    <Modal title={ingredient ? `Editar ${ingredient.name}` : prep ? 'Nueva preparación' : 'Nuevo ingrediente'} onClose={onClose}>
+      {prep && !ingredient && <p className="text-xs text-muted-foreground -mt-1">Algo que se hace en la cocina con una receta por tanda (masas, bases, cremas, salsas). Después de guardarla escribes su receta y cuánto rinde; su costo sale solo y, al vender, se descuentan sus ingredientes.</p>}
       <div className="grid grid-cols-2 gap-3">
-        <div className="col-span-2"><label className={LABEL}>Nombre *</label><input value={f.name} onChange={e => set({ name: e.target.value })} placeholder="Ej. Pan brioche grande" className={INPUT} data-ing-name /></div>
+        <div className="col-span-2"><label className={LABEL}>Nombre *</label><input value={f.name} onChange={e => set({ name: e.target.value })} placeholder={isPrep ? 'Ej. Masa de churros' : 'Ej. Pan brioche grande'} className={INPUT} data-ing-name /></div>
         <div><label className={LABEL}>Categoría *</label><input list="ing-cats" value={f.category} onChange={e => set({ category: e.target.value })} placeholder="Ej. Hamburguesas" className={INPUT} data-ing-category /><datalist id="ing-cats">{categories.map(c => <option key={c} value={c} />)}</datalist></div>
         <div><label className={LABEL}>Unidad *</label><NiceSelect value={f.unit} onChange={e => set({ unit: e.target.value })} className={INPUT}>{UNITS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</NiceSelect></div>
-        <div><label className={LABEL}>Costo por {unitLabel(f.unit)}</label><input type="number" min={0} value={f.cost} onChange={e => set({ cost: e.target.value })} placeholder="2000" className={cn(INPUT, 'font-mono')} data-ing-cost /></div>
+        {isPrep
+          ? <div><label className={LABEL}>Costo por {unitLabel(f.unit)}</label><p className="text-xs text-muted-foreground pt-2">Sale de su receta</p></div>
+          : <div><label className={LABEL}>Costo por {unitLabel(f.unit)}</label><input type="number" min={0} value={f.cost} onChange={e => set({ cost: e.target.value })} placeholder="2000" className={cn(INPUT, 'font-mono')} data-ing-cost /></div>}
         <div><label className={LABEL}>Merma %</label><input type="number" min={0} max={90} value={f.wastePct} onChange={e => set({ wastePct: e.target.value })} placeholder="0" className={cn(INPUT, 'font-mono')} /></div>
+        {isPrep && !f.trackStock ? <p className="col-span-2 text-[11px] text-muted-foreground border-t border-border pt-2">No lleva stock propio: al vender un producto que la usa se descuentan sus ingredientes.</p> : <>
         <div className="col-span-2 border-t border-border pt-2"><p className="text-xs font-bold text-brand-dark">Control de stock</p></div>
         <label className="col-span-2 flex items-center gap-2 text-xs"><input type="checkbox" checked={f.trackStock} onChange={e => set({ trackStock: e.target.checked })} /> Controlar stock (se descuenta con cada venta)</label>
         {!ingredient && f.trackStock && <div><label className={LABEL}>Stock inicial ({unitLabel(f.unit)})</label><input type="number" min={0} value={f.stock} onChange={e => set({ stock: e.target.value })} className={cn(INPUT, 'font-mono')} data-ing-stock /></div>}
         {f.trackStock && <div><label className={LABEL}>Avisar cuando quede menos de</label><input type="number" min={0} value={f.minStock} onChange={e => set({ minStock: e.target.value })} className={cn(INPUT, 'font-mono')} /></div>}
-        <div className="col-span-2"><label className={LABEL}>Proveedor</label><NiceSelect value={String(f.supplierId || 0)} onChange={e => set({ supplierId: Number(e.target.value) })} className={INPUT}><option value="0">Sin proveedor</option>{suppliers.map(s => <option key={s.id} value={String(s.id)}>{s.name}</option>)}</NiceSelect></div>
+        </>}
+        {!isPrep && <div className="col-span-2"><label className={LABEL}>Proveedor</label><NiceSelect value={String(f.supplierId || 0)} onChange={e => set({ supplierId: Number(e.target.value) })} className={INPUT}><option value="0">Sin proveedor</option>{suppliers.map(s => <option key={s.id} value={String(s.id)}>{s.name}</option>)}</NiceSelect></div>}
       </div>
-      {Number(f.wastePct) > 0 && Number(f.cost) > 0 && <p className="text-[11px] text-muted-foreground">Con {f.wastePct} % de merma, el costo real por {unitLabel(f.unit)} es {formatPrice(Math.round(Number(f.cost) * (1 + Number(f.wastePct) / 100)))}.</p>}
+      {!isPrep && Number(f.wastePct) > 0 && Number(f.cost) > 0 && <p className="text-[11px] text-muted-foreground">Con {f.wastePct} % de merma, el costo real por {unitLabel(f.unit)} es {formatPrice(Math.round(Number(f.cost) * (1 + Number(f.wastePct) / 100)))}.</p>}
       <button onClick={save} disabled={!f.name.trim() || !String(f.category).trim()} className="w-full py-2.5 rounded-xl gradient-primary text-primary-foreground text-sm font-bold disabled:opacity-40" data-ing-save>Guardar</button>
     </Modal>
   );
 };
 
-const IngredientDetail = ({ id, categories, onClose }: { id: number; categories: string[]; onClose: () => void }) => {
+const IngredientDetail = ({ id, categories, startPrep = false, onClose }: { id: number; categories: string[]; startPrep?: boolean; onClose: () => void }) => {
   const user = useStore(s => s.user);
   const canEdit = canDo(user, 'edit_menu');
   const [d, setD] = useState<any>(null);
   const [edit, setEdit] = useState(false);
+  const [prep, setPrep] = useState(startPrep && canEdit);
   const [mv, setMv] = useState<null | 'compra' | 'merma' | 'ajuste'>(null);
   const load = () => api.getIngredient(id).then(setD).catch(e => toast.error(e.message));
   useEffect(() => { load(); }, [id]);
@@ -133,29 +144,35 @@ const IngredientDetail = ({ id, categories, onClose }: { id: number; categories:
   return (
     <Modal title={`Ingrediente: ${i.name}`} onClose={onClose} wide>
       <div className="grid sm:grid-cols-4 gap-2" data-ing-detail>
-        <KpiCard label="Costo" value={`${formatPrice(i.cost)} / ${unitLabel(i.unit)}`} sub={i.wastePct ? `Merma ${i.wastePct} %` : undefined} />
-        <KpiCard label="Stock" value={i.trackStock ? `${fmtQty(i.stock)} ${unitLabel(i.unit)}` : 'Sin control'} className={i.low ? 'bg-red-50 border-red-200' : ''} sub={i.trackStock && i.minStock ? `Mínimo ${fmtQty(i.minStock)}` : undefined} />
+        <KpiCard label="Costo" value={`${formatPrice(i.cost)} / ${unitLabel(i.unit)}`} sub={i.isPrep ? `según su receta${i.wastePct ? ` · merma ${i.wastePct} %` : ''}` : i.wastePct ? `Merma ${i.wastePct} %` : undefined} />
+        <KpiCard label="Stock" value={i.trackStock ? `${fmtQty(i.stock)} ${unitLabel(i.unit)}` : i.isPrep ? 'De sus ingredientes' : 'Sin control'} className={i.low ? 'bg-red-50 border-red-200' : ''} sub={i.trackStock && i.minStock ? `Mínimo ${fmtQty(i.minStock)}` : i.isPrep && !i.trackStock ? 'se descuentan al vender' : undefined} />
         <KpiCard label="Valor en inventario" value={i.trackStock ? formatPrice(Math.round(Math.max(0, i.stock) * i.cost)) : '—'} />
         <KpiCard label="Categoría" value={i.category} sub={i.supplierName || undefined} />
       </div>
       {canEdit && (
         <div className="flex flex-wrap gap-2">
+          {i.isPrep && !i.trackStock ? <button onClick={() => setPrep(true)} className="px-3 py-2 rounded-lg bg-brand-button text-brand-on-button text-xs font-bold flex items-center gap-1.5" data-prep-edit><ChefHat size={13} /> Editar receta por tanda</button> : <>
           <button onClick={() => setMv('compra')} className="px-3 py-2 rounded-lg bg-brand-button text-brand-on-button text-xs font-bold flex items-center gap-1.5" data-ing-purchase><PackagePlus size={13} /> Ingresar compra</button>
           <button onClick={() => setMv('merma')} className="px-3 py-2 rounded-lg border border-border text-xs font-semibold flex items-center gap-1.5"><Minus size={13} /> Registrar merma</button>
-          <button onClick={() => setMv('ajuste')} className="px-3 py-2 rounded-lg border border-border text-xs font-semibold">Ajustar</button>
+          <button onClick={() => setMv('ajuste')} className="px-3 py-2 rounded-lg border border-border text-xs font-semibold">Ajustar</button></>}
           <button onClick={() => setEdit(true)} className="px-3 py-2 rounded-lg border border-border text-xs font-semibold">Editar datos</button>
           <button onClick={remove} className="ml-auto px-3 py-2 rounded-lg border border-red-200 text-red-700 text-xs font-semibold flex items-center gap-1"><Trash2 size={12} /> Eliminar</button>
         </div>
       )}
-      {d.components?.items?.length > 0 && (
+      {d.components?.items?.length > 0 ? (
         <div className="border border-border rounded-xl overflow-hidden" data-ing-components>
-          <p className="px-3 py-2 bg-brand-card text-xs font-bold uppercase">Receta del ingrediente (elaboración)</p>
+          <div className="px-3 py-2 bg-brand-card flex items-center justify-between gap-2">
+            <p className="text-xs font-bold uppercase">{i.isPrep ? `Receta por tanda · rinde ${prettyQty(i.batchYield, i.unit)}` : 'Receta del ingrediente (elaboración)'}</p>
+            {canEdit && !(i.isPrep && !i.trackStock) && <button onClick={() => setPrep(true)} className="text-xs font-semibold text-brand-primary" data-prep-edit>Editar receta</button>}
+          </div>
           {d.components.items.map((c: any) => (
-            <div key={c.id} className="flex justify-between px-3 py-1.5 text-xs border-t border-border"><span className="uppercase">{c.name}</span><span>{prettyQty(c.quantity, c.unit)} · <b>{formatPrice(c.lineCost)}</b></span></div>
+            <div key={c.id} className="flex justify-between px-3 py-1.5 text-xs border-t border-border"><span className="uppercase">{c.name}{c.isPrep ? <span className="ml-1 normal-case text-[10px] text-amber-800">(preparación)</span> : null}</span><span>{prettyQty(c.quantity, c.unit)} · <b>{c.cost > 0 ? formatPrice(c.lineCost) : <span className="text-amber-700 font-semibold">sin precio</span>}</b></span></div>
           ))}
-          <p className="px-3 py-2 text-xs border-t border-border">Costo según la receta: <b>{formatPrice(d.components.cost)}</b> por {unitLabel(i.unit)} · costo registrado <b>{formatPrice(i.cost)}</b>{Math.abs(d.components.cost - i.cost) > 1 && canEdit ? <button onClick={async () => { try { await api.updateIngredient(i.id, { cost: d.components.cost }); toast.success('Costo actualizado'); load(); } catch (e: any) { toast.error(e.message); } }} className="ml-2 text-brand-primary font-semibold underline">usar el de la receta</button> : null}</p>
+          {i.isPrep
+            ? <p className="px-3 py-2 text-xs border-t border-border" data-prep-cost>Costo de la tanda <b>{formatPrice(d.components.batchCost)}</b> · por {unitLabel(i.unit)} <b>{formatPrice(d.components.cost)}</b>{defaultRecipeUnit(i.unit) !== i.unit ? <> · por {unitLabel(defaultRecipeUnit(i.unit))} <b>{fmtUnitCost(i.cost / unitFactor(i.unit, defaultRecipeUnit(i.unit)))}</b></> : null}{d.components.items.some((c: any) => !(c.cost > 0)) ? <span className="block text-amber-700 mt-0.5">Hay ingredientes sin precio: el costo se completa cuando ingreses sus compras.</span> : null}</p>
+            : <p className="px-3 py-2 text-xs border-t border-border">Costo según la receta: <b>{formatPrice(d.components.cost)}</b> por {unitLabel(i.unit)} · costo registrado <b>{formatPrice(i.cost)}</b>{Math.abs(d.components.cost - i.cost) > 1 && canEdit ? <button onClick={async () => { try { await api.updateIngredient(i.id, { cost: d.components.cost }); toast.success('Costo actualizado'); load(); } catch (e: any) { toast.error(e.message); } }} className="ml-2 text-brand-primary font-semibold underline">usar el de la receta</button> : null}</p>}
         </div>
-      )}
+      ) : canEdit && <button onClick={() => setPrep(true)} className="text-xs font-semibold text-brand-primary text-left" data-prep-start>¿Se prepara en la cocina (masa, base, crema, salsa)? Escribe su receta por tanda</button>}
       {d.usedInIngredients?.length > 0 && <p className="text-[11px] text-muted-foreground">También se usa para elaborar: {d.usedInIngredients.map((u: any) => `${u.name} (${prettyQty(u.quantity, i.unit)})`).join(' · ')}</p>}
       <div className="grid md:grid-cols-2 gap-3">
         <div className="border border-border rounded-xl overflow-hidden">
@@ -177,8 +194,90 @@ const IngredientDetail = ({ id, categories, onClose }: { id: number; categories:
         </div>
       </div>
       {edit && <IngredientForm ingredient={i} categories={categories} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); load(); }} />}
+      {prep && <PrepEditor ingredient={i} components={d.components} onClose={() => setPrep(false)} onSaved={() => { setPrep(false); load(); }} />}
       {mv === 'compra' && <PurchaseModal preset={i} onClose={() => setMv(null)} onSaved={() => { setMv(null); load(); }} />}
       {(mv === 'merma' || mv === 'ajuste') && <AdjustModal ingredient={i} kind={mv} onClose={() => setMv(null)} onSaved={() => { setMv(null); load(); }} />}
+    </Modal>
+  );
+};
+
+/**
+ * Receta por tanda de una preparación (ej. masa de churros): lo que lleva UNA tanda, tal como la hacen, y cuánto sale.
+ * El costo por gramo sale solo y, al vender un producto que la usa, se descuentan estos ingredientes en proporción.
+ */
+const PrepEditor = ({ ingredient, components, onClose, onSaved }: { ingredient: any; components: any; onClose: () => void; onSaved: () => void }) => {
+  const [ings, setIngs] = useState<any[]>([]);
+  useEffect(() => { api.getIngredients().then(setIngs).catch(() => {}); }, []);
+  const base = ingredient.unit || 'kg';
+  const yUnits = recipeUnits(base);
+  const [yUnit, setYUnit] = useState(defaultRecipeUnit(base));
+  const [yQty, setYQty] = useState(() => (components?.batchYield ? cleanNum(components.batchYield / unitFactor(defaultRecipeUnit(base), base)) : ''));
+  const toLine = (c: any) => { const u = defaultRecipeUnit(c.unit || 'unid'); return { ingredientId: c.componentId, quantity: cleanNum(Number(c.quantity) / unitFactor(u, c.unit || u)), unit: u }; };
+  const [items, setItems] = useState<Array<{ ingredientId: number; quantity: string; unit: string }>>(() => (components?.items || []).map(toLine));
+  const [busy, setBusy] = useState(false);
+  const setItem = (k: number, p: any) => setItems(xs => xs.map((x, i) => (i === k ? { ...x, ...p } : x)));
+  const baseQty = (l: { ingredientId: number; quantity: string; unit: string }) => { const i = ings.find(x => x.id === l.ingredientId); return i ? toBaseQty(Number(l.quantity || 0), l.unit || i.unit, i.unit) : 0; };
+  const lineCost = (l: { ingredientId: number; quantity: string; unit: string }) => { const i = ings.find(x => x.id === l.ingredientId); return i ? baseQty(l) * i.cost * (1 + (i.wastePct || 0) / 100) : 0; };
+  const ingGroups = useMemo(() => {
+    const byCat = new Map<string, any[]>();
+    [...ings].filter(i => i.id !== ingredient.id).sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' })).forEach(i => { const c = i.category || 'Sin categoría'; byCat.set(c, [...(byCat.get(c) || []), i]); });
+    return [...byCat.entries()].sort((a, b) => a[0].localeCompare(b[0], 'es', { sensitivity: 'base' }));
+  }, [ings, ingredient.id]);
+  const pick = (k: number, id: number) => { const i = ings.find(x => x.id === id); setItem(k, { ingredientId: id, unit: defaultRecipeUnit(i?.unit || 'unid'), quantity: '' }); };
+  const batchCost = items.reduce((a, l) => a + lineCost(l), 0);
+  const yieldBase = toBaseQty(Number(yQty) || 0, yUnit, base);
+  const small = defaultRecipeUnit(base);
+  const missing = items.filter(l => l.ingredientId && !(ings.find(x => x.id === l.ingredientId)?.cost > 0)).length;
+  const save = async () => {
+    setBusy(true);
+    try {
+      await api.savePreparation(ingredient.id, Math.round(yieldBase * 1e6) / 1e6, items.filter(i => i.ingredientId && Number(i.quantity) > 0).map(i => ({ componentId: i.ingredientId, quantity: Math.round(baseQty(i) * 1e6) / 1e6 })));
+      toast.success('Receta guardada'); onSaved();
+    } catch (e: any) { toast.error(e.message); }
+    setBusy(false);
+  };
+  return (
+    <Modal title={`Receta por tanda · ${ingredient.name}`} onClose={onClose} wide>
+      <p className="text-xs text-muted-foreground -mt-1">Escribe lo que lleva <b>una tanda</b>, tal como la preparan, y cuánto sale. El costo sale solo del precio de cada ingrediente y, al vender un producto que la usa, se descuentan estos ingredientes en proporción.</p>
+      <div className="border border-border rounded-xl overflow-hidden" data-prep-editor>
+        <div className="grid grid-cols-[1fr_150px_80px_28px] gap-2 px-3 py-2 bg-brand-card text-[11px] font-bold text-muted-foreground uppercase"><span>Ingrediente</span><span>Cantidad por tanda</span><span className="text-right">Costo</span><span /></div>
+        {items.length === 0 && <p className="px-3 py-3 text-xs text-muted-foreground">Agrega los ingredientes de la tanda: por ejemplo 250 g de harina, 4 huevos, 500 ml de leche.</p>}
+        {items.map((l, k) => {
+          const ing = ings.find(x => x.id === l.ingredientId);
+          const units = ing ? recipeUnits(ing.unit) : [];
+          const sm = ing ? defaultRecipeUnit(ing.unit) : '';
+          return (
+            <div key={k} className="grid grid-cols-[1fr_150px_80px_28px] gap-2 px-3 py-1.5 items-center border-t border-border" data-prep-line={k}>
+              <div className="min-w-0">
+                <NiceSelect value={String(l.ingredientId || 0)} onChange={e => pick(k, Number(e.target.value))} className="text-xs py-1.5 w-full" data-prep-ing={k}>
+                  <option value="0">Elige ingrediente…</option>
+                  {ingGroups.map(([c, list]) => <optgroup key={c} label={c}>{list.map(i => <option key={i.id} value={String(i.id)}>{i.name}</option>)}</optgroup>)}
+                </NiceSelect>
+                {ing && <p className="text-[10px] text-muted-foreground mt-0.5 truncate">{ing.cost > 0 ? <>{formatPrice(ing.cost)} por {unitLabel(ing.unit)}{sm !== ing.unit ? ` · ${fmtUnitCost(ing.cost / unitFactor(ing.unit, sm))} por ${unitLabel(sm)}` : ''}</> : <span className="text-amber-700 font-semibold">Sin precio todavía: sale al ingresar su compra</span>}</p>}
+              </div>
+              <div className="flex items-center gap-1">
+                <input type="number" min={0} step="any" value={l.quantity} placeholder={sm === 'g' ? 'gramos' : sm === 'ml' ? 'ml' : 'cantidad'} onChange={e => setItem(k, { quantity: e.target.value })} className="w-full min-w-0 px-2 py-1.5 rounded border border-border text-xs font-mono" data-prep-qty={k} />
+                {units.length > 1
+                  ? <select value={l.unit} onChange={e => { const u = e.target.value; const q = Number(l.quantity); setItem(k, { unit: u, quantity: l.quantity === '' || !ing ? l.quantity : cleanNum(q * unitFactor(l.unit, ing.unit) / unitFactor(u, ing.unit)) }); }} className="px-1 py-1.5 rounded border border-border text-[11px] bg-white">{units.map(u => <option key={u} value={u}>{unitLabel(u)}</option>)}</select>
+                  : <span className="text-[10px] text-muted-foreground w-8">{ing ? unitLabel(ing.unit) : ''}</span>}
+              </div>
+              <span className="text-right text-xs font-semibold">{formatPrice(Math.round(lineCost(l)))}</span>
+              <button onClick={() => setItems(xs => xs.filter((_, i) => i !== k))} className="text-muted-foreground hover:text-red-600" title="Quitar"><X size={14} /></button>
+            </div>
+          );
+        })}
+        <div className="px-3 py-2 border-t border-border"><button onClick={() => setItems(xs => [...xs, { ingredientId: 0, quantity: '', unit: '' }])} className="text-xs font-semibold text-brand-primary flex items-center gap-1" data-prep-add><Plus size={12} /> Agregar ingrediente</button></div>
+      </div>
+      <div className="grid sm:grid-cols-3 gap-2 items-end">
+        <div><label className={LABEL}>Una tanda rinde *</label>
+          <div className="flex gap-1"><input type="number" min={0} step="any" value={yQty} onChange={e => setYQty(e.target.value)} placeholder={small === 'g' ? 'Ej. 865' : 'cantidad'} className={cn(INPUT, 'font-mono')} data-prep-yield />
+            {yUnits.length > 1 && <select value={yUnit} onChange={e => { const u = e.target.value; setYQty(q => (q === '' ? q : cleanNum(Number(q) * unitFactor(yUnit, base) / unitFactor(u, base)))); setYUnit(u); }} className="px-1 rounded-lg border border-border text-xs bg-white">{yUnits.map(u => <option key={u} value={u}>{unitLabel(u)}</option>)}</select>}</div>
+        </div>
+        <KpiCard label="Costo de la tanda" value={formatPrice(Math.round(batchCost))} sub={missing ? `${missing} sin precio` : undefined} />
+        <KpiCard label={`Costo por ${unitLabel(small)}`} value={yieldBase > 0 ? fmtUnitCost(batchCost / yieldBase / unitFactor(small, base)) : '—'} sub={yieldBase > 0 && small !== base ? `${formatPrice(Math.round(batchCost / yieldBase))} por ${unitLabel(base)}` : undefined} />
+      </div>
+      <p className="text-[11px] text-muted-foreground">Ejemplo: si una tanda de masa rinde 865 g y un producto lleva 50 g, cada venta descuenta 50/865 de cada ingrediente de la tanda. Una preparación puede llevar otra (por ejemplo, fresas con crema lleva la crema base).</p>
+      <button onClick={save} disabled={busy || (items.some(i => i.ingredientId && Number(i.quantity) > 0) && !(yieldBase > 0))} className="w-full py-2.5 rounded-xl gradient-primary text-primary-foreground text-sm font-bold disabled:opacity-40" data-prep-save><ChefHat size={14} className="inline mr-1" /> Guardar receta</button>
     </Modal>
   );
 };

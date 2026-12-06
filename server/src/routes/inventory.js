@@ -68,9 +68,21 @@ router.put('/ingredients/:id', EDIT, (req, res) => {
   if (p.name.length < 2) return res.status(400).json({ error: 'Ponle un nombre al ingrediente' });
   db.prepare('UPDATE ingredients SET name = ?, category = ?, unit = ?, cost = ?, waste_pct = ?, min_stock = ?, track_stock = ?, supplier_id = ?, notes = ?, active = ? WHERE id = ?')
     .run(p.name, p.category, p.unit, p.cost, p.wastePct, p.minStock, p.trackStock ? 1 : 0, p.supplierId, p.notes, p.active ? 1 : 0, cur.id);
+  // Una preparación cuesta lo que dice su receta (no se escribe a mano)
+  if (cur.batchYield > 0) db.prepare('UPDATE ingredients SET cost = ? WHERE id = ?').run(INV.prepUnitCost(db, cur.id) || 0, cur.id);
   // El costo o la merma cambian el costo de todos los productos que lo usan
   INV.syncCostsForIngredient(db, cur.id);
   res.json(INV.mapIng(db.prepare(`${INV.ING_SELECT} WHERE i.id = ?`).get(cur.id)));
+});
+
+// Preparación (receta por tanda): { batchYield: lo que rinde una tanda en la unidad del ingrediente, items: [{ componentId, quantity por tanda }] }
+router.put('/ingredients/:id/preparation', EDIT, (req, res) => {
+  const db = getDb();
+  const id = Number(req.params.id);
+  if (!db.prepare('SELECT id FROM ingredients WHERE id = ?').get(id)) return res.status(404).json({ error: 'Ingrediente no encontrado' });
+  try { INV.savePreparation(db, id, num(req.body.batchYield), Array.isArray(req.body.items) ? req.body.items : []); }
+  catch (e) { return res.status(400).json({ error: e.message }); }
+  res.json({ ingredient: INV.mapIng(db.prepare(`${INV.ING_SELECT} WHERE i.id = ?`).get(id)), components: INV.componentsOf(db, id) });
 });
 
 router.delete('/ingredients/:id', EDIT, (req, res) => {
@@ -78,9 +90,11 @@ router.delete('/ingredients/:id', EDIT, (req, res) => {
   const id = Number(req.params.id);
   const used = db.prepare('SELECT COUNT(*) AS c FROM recipe_items WHERE ingredient_id = ?').get(id).c;
   if (used) return res.status(400).json({ error: `Lo usan ${used} producto(s): quítalo de sus recetas antes de eliminarlo` });
+  const inPreps = db.prepare('SELECT COUNT(*) AS c FROM ingredient_components WHERE component_id = ?').get(id).c;
+  if (inPreps) return res.status(400).json({ error: `Lo usan ${inPreps} preparación(es): quítalo de sus recetas antes de eliminarlo` });
   const moves = db.prepare('SELECT COUNT(*) AS c FROM ingredient_movements WHERE ingredient_id = ?').get(id).c;
   if (moves) db.prepare('UPDATE ingredients SET active = 0 WHERE id = ?').run(id); // conserva el historial
-  else db.prepare('DELETE FROM ingredients WHERE id = ?').run(id);
+  else db.transaction(() => { db.prepare('DELETE FROM ingredient_components WHERE ingredient_id = ?').run(id); db.prepare('DELETE FROM ingredients WHERE id = ?').run(id); })();
   res.json({ success: true });
 });
 

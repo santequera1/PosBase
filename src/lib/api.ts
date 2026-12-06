@@ -388,6 +388,8 @@ export const api = {
   addIngredient: (data: any) => request<any>('/inventory/ingredients', { method: 'POST', body: JSON.stringify(data) }),
   updateIngredient: (id: number, data: any) => request<any>(`/inventory/ingredients/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteIngredient: (id: number) => request<any>(`/inventory/ingredients/${id}`, { method: 'DELETE' }),
+  /** Receta por tanda de una preparación: lo que rinde y sus ingredientes (cantidades por tanda, en la unidad de cada uno) */
+  savePreparation: (id: number, batchYield: number, items: Array<{ componentId: number; quantity: number }>) => request<any>(`/inventory/ingredients/${id}/preparation`, { method: 'PUT', body: JSON.stringify({ batchYield, items }) }),
   importIngredients: (rows: any[], dryRun: boolean, components: any[] = []) => request<any>('/inventory/ingredients/import', { method: 'POST', body: JSON.stringify({ rows, dryRun, components }) }),
   getRecipes: () => request<any[]>('/inventory/recipes'),
   getRecipe: (productId: number) => request<any>(`/inventory/recipes/${productId}`),
