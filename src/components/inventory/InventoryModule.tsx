@@ -274,7 +274,8 @@ const PrepEditor = ({ ingredient, components, onClose, onSaved }: { ingredient: 
             {yUnits.length > 1 && <select value={yUnit} onChange={e => { const u = e.target.value; setYQty(q => (q === '' ? q : cleanNum(Number(q) * unitFactor(yUnit, base) / unitFactor(u, base)))); setYUnit(u); }} className="px-1 rounded-lg border border-border text-xs bg-white">{yUnits.map(u => <option key={u} value={u}>{unitLabel(u)}</option>)}</select>}</div>
         </div>
         <KpiCard label="Costo de la tanda" value={formatPrice(Math.round(batchCost))} sub={missing ? `${missing} sin precio` : undefined} />
-        <KpiCard label={`Costo por ${unitLabel(small)}`} value={yieldBase > 0 ? fmtUnitCost(batchCost / yieldBase / unitFactor(small, base)) : '—'} sub={yieldBase > 0 && small !== base ? `${formatPrice(Math.round(batchCost / yieldBase))} por ${unitLabel(base)}` : undefined} />
+        {/* Costo por g = costo por kg × (1 g en kg) */}
+        <div data-prep-unit-cost><KpiCard label={`Costo por ${unitLabel(small)}`} value={yieldBase > 0 ? fmtUnitCost((batchCost / yieldBase) * unitFactor(small, base)) : '—'} sub={yieldBase > 0 && small !== base ? `${formatPrice(Math.round(batchCost / yieldBase))} por ${unitLabel(base)}` : undefined} /></div>
       </div>
       <p className="text-[11px] text-muted-foreground">Ejemplo: si una tanda de masa rinde 865 g y un producto lleva 50 g, cada venta descuenta 50/865 de cada ingrediente de la tanda. Una preparación puede llevar otra (por ejemplo, fresas con crema lleva la crema base).</p>
       <button onClick={save} disabled={busy || (items.some(i => i.ingredientId && Number(i.quantity) > 0) && !(yieldBase > 0))} className="w-full py-2.5 rounded-xl gradient-primary text-primary-foreground text-sm font-bold disabled:opacity-40" data-prep-save><ChefHat size={14} className="inline mr-1" /> Guardar receta</button>
