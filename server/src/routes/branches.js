@@ -9,7 +9,10 @@ const ADMIN = requireRole('admin');
 
 router.get('/', (req, res) => {
   const db = getDb();
-  const all = req.query.all === '1' && req.user?.role === 'admin';
+  // El administrador ve también las sedes inactivas ("en preparación") para poder entrar a montarlas
+  // (y el usuario atado a una sede en preparación ve la suya)
+  const admin = req.user?.role === 'admin' && !req.user.branchId;
+  const all = admin || Boolean(req.user?.branchId) || (req.query.all === '1' && req.user?.role === 'admin');
   const rows = listBranches(db, all);
   const cats = db.prepare('SELECT id, name, branch_id AS branchId FROM categories ORDER BY id').all();
   // locked: el usuario está atado a una sede y no puede cambiarse (la cajera de la heladería ve solo la heladería)

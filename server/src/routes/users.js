@@ -18,8 +18,8 @@ function mapUser(r) {
 function readBranch(db, v) {
   if (v === undefined) return undefined;
   if (v === null || v === '' || Number(v) === 0) return null;
-  const b = db.prepare('SELECT id FROM branches WHERE id = ? AND active = 1').get(Number(v));
-  if (!b) throw new Error('Esa sede no existe o está inactiva');
+  const b = db.prepare('SELECT id FROM branches WHERE id = ?').get(Number(v));
+  if (!b) throw new Error('Esa sede no existe');
   return b.id;
 }
 /** Usuario con su ficha de Personal (con ella ve "Mi cuenta": su nómina, festivos, novedades y comprobantes). */

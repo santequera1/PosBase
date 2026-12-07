@@ -10,7 +10,7 @@ export function orderNumber(id: number | string | undefined | null): string {
 export function getBusinessInfo(branchId?: number) {
   const s = useStore.getState();
   const br = s.branches.find(b => b.id === (branchId || s.branchId));
-  const many = s.branches.length > 1;
+  const many = s.branches.filter(b => b.active).length > 1;
   return {
     name: s.businessName || 'Mi Negocio',
     hours: s.businessHours || '',

@@ -11,6 +11,8 @@ import { ReceiptLogoSection } from '@/components/settings/ReceiptLogo';
 /** Configuración → Sedes: locales del negocio (restaurante, heladería…) y sede de origen de cada categoría del menú. */
 export const BranchesPanel = () => {
   const loadBranches = useStore(s => s.loadBranches);
+  const setBranch = useStore(s => s.setBranch);
+  const enter = async (b: any) => { await setBranch(b.id); toast.success(`Ahora estás en ${b.name}${b.active ? '' : ' (en preparación)'}`); load(); };
   const [data, setData] = useState<any>(null);
   const [edit, setEdit] = useState<any>(null);
   const [assign, setAssign] = useState<Record<number, number | null>>({});
@@ -32,15 +34,16 @@ export const BranchesPanel = () => {
           <h3 className="font-bold text-sm text-brand-dark flex items-center gap-1.5"><Building2 size={15} /> Sedes del negocio</h3>
           <button onClick={() => setEdit({ name: '', address: '', phone: '', active: true })} className="px-3 py-1.5 rounded-lg gradient-primary text-primary-foreground text-xs font-semibold flex items-center gap-1.5" data-branch-new><Plus size={13} /> Nueva sede</button>
         </div>
-        <p className="text-[11px] text-muted-foreground flex gap-1"><Info size={12} className="shrink-0 mt-0.5" /> Cada sede tiene su propia caja (arqueos), salones y mesas, pedidos, cocina e impresoras. El menú es compartido: desde el restaurante se pueden vender productos de la heladería en la misma cuenta y al revés. Con más de una sede, arriba aparece el selector para cambiar de sede.</p>
+        <p className="text-[11px] text-muted-foreground flex gap-1"><Info size={12} className="shrink-0 mt-0.5" /> Cada sede tiene su propia caja (arqueos), salones y mesas, pedidos, cocina e impresoras. El menú es compartido: desde el restaurante se pueden vender productos de la heladería en la misma cuenta y al revés. Arriba, junto a tu nombre, está el selector para cambiar de sede. Una sede inactiva queda «en preparación»: solo el administrador entra a montarla (mesas, caja, impresora, usuarios) y el resto del personal no la ve hasta que la actives.</p>
         <ul className="divide-y divide-border border border-border rounded-lg">
           {data.branches.map((b: any) => (
             <li key={b.id} className={cn('flex items-center gap-3 px-3 py-2.5', !b.active && 'opacity-50')} data-branch-row={b.name}>
               <Building2 size={16} className="text-brand-primary" />
               <div className="flex-1 min-w-0">
-                <p className="text-sm font-semibold text-brand-dark">{b.name}{b.id === data.current ? <span className="ml-2 text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">Activa en este equipo</span> : null}{!b.active && ' · inactiva'}</p>
+                <p className="text-sm font-semibold text-brand-dark">{b.name}{b.id === data.current ? <span className="ml-2 text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-bold">Activa en este equipo</span> : null}{!b.active && <span className="ml-2 text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">en preparación · solo la ve el administrador</span>}</p>
                 <p className="text-[11px] text-muted-foreground">{[b.address, b.phone].filter(Boolean).join(' · ') || 'Usa la dirección y el teléfono del negocio'}{b.receiptLogo ? ' · con logo propio' : ''}</p>
               </div>
+              {b.id !== data.current && <button onClick={() => enter(b)} className="px-2.5 py-1 rounded-lg bg-brand-button text-brand-on-button text-xs font-semibold" data-branch-enter={b.id}>Entrar</button>}
               <button onClick={() => setEdit({ ...b })} className="px-2.5 py-1 rounded-lg border border-border text-xs font-semibold">Editar</button>
             </li>
           ))}

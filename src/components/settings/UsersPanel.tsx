@@ -199,7 +199,7 @@ const UsersPanel = () => {
                 <label className="text-xs font-medium text-muted-foreground mb-1 flex items-center gap-1"><Building2 size={12} /> Sede donde trabaja</label>
                 <select value={form.branchId} onChange={e => setForm({ ...form, branchId: e.target.value })} className={INPUT} data-user-branch-select>
                   <option value="">Todas las sedes (puede cambiarse de sede arriba)</option>
-                  {branches.filter(b => b.active).map(b => <option key={b.id} value={String(b.id)}>Solo {b.name}</option>)}
+                  {branches.map(b => <option key={b.id} value={String(b.id)}>Solo {b.name}{b.active ? '' : ' (en preparación)'}</option>)}
                 </select>
                 <p className="text-[10px] text-muted-foreground mt-1">{form.branchId ? 'Siempre trabaja en esa sede: su caja, sus mesas, su cocina y sus ventas. No puede cambiarse de sede.' : 'Elige una sede para el personal propio de cada local (por ejemplo, la cajera de la heladería).'}</p>
               </div>

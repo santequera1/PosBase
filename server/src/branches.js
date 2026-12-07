@@ -62,12 +62,26 @@ function originSql(db, catAlias = 'c', orderAlias = 'o') {
   const own = `COALESCE(${orderAlias}.branch_id, 1)`;
   return ids.length > 1 ? `(CASE WHEN ${catAlias}.branch_id IN (${ids.join(',')}) THEN ${catAlias}.branch_id ELSE ${own} END)` : own;
 }
-/** Sede fija del usuario (si tiene y está activa); null = puede trabajar en todas. */
+/** Sede fija del usuario (aunque esté en preparación); null = puede trabajar en todas. */
 function userBranchId(db, userId) {
   try {
-    const r = db.prepare('SELECT u.branch_id AS b FROM users u JOIN branches br ON br.id = u.branch_id AND br.active = 1 WHERE u.id = ?').get(Number(userId));
+    const r = db.prepare('SELECT u.branch_id AS b FROM users u JOIN branches br ON br.id = u.branch_id WHERE u.id = ?').get(Number(userId));
     return r && r.b ? Number(r.b) : null;
   } catch { return null; }
+}
+/**
+ * El administrador puede entrar a una sede inactiva ("en preparación") para montarla: mesas, caja, impresoras, menú.
+ * El resto del personal no la ve hasta que se active. Se llama desde auth, ya con el usuario identificado.
+ */
+function adminPreviewBranch(db, req) {
+  const asked = Number(req.get('X-Branch-Id') || req.query.branchId || 0);
+  if (!asked || asked === req.branchId) return;
+  try {
+    if (!db.prepare('SELECT id FROM branches WHERE id = ? AND active = 0').get(asked)) return;
+  } catch { return; }
+  const s = ctx.getStore();
+  if (s) s.branchId = asked;
+  req.branchId = asked;
 }
 /** Fija la sede de la petición en curso (la de un usuario atado a una sede, aunque la app pida otra). */
 function forceBranch(req, branchId) {
@@ -109,4 +123,4 @@ function branchWhere(alias, q = {}) {
   return { sql: ` AND ${col} = ?`, params: [id] };
 }
 
-module.exports = { ctx, initBranches, listBranches, mapBranch, branchMiddleware, currentBranch, branchWhere, invalidateCache, activeBranchIds, originSql, userBranchId, forceBranch, parseLogo };
+module.exports = { ctx, initBranches, listBranches, mapBranch, branchMiddleware, currentBranch, branchWhere, invalidateCache, activeBranchIds, originSql, userBranchId, forceBranch, adminPreviewBranch, parseLogo };
