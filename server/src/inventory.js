@@ -152,13 +152,13 @@ function savePreparation(db, ingredientId, batchYield, items) {
 }
 
 /** Movimiento de inventario: cambia el stock (si se controla) y deja el registro. */
-function move(db, ingredientId, quantity, kind, { orderId = null, unitCost = null, totalCost = null, supplierId = null, notes = '', user = '', date = null } = {}) {
+function move(db, ingredientId, quantity, kind, { orderId = null, unitCost = null, totalCost = null, supplierId = null, notes = '', user = '', date = null, docId = null } = {}) {
   const ing = db.prepare('SELECT id, stock, track_stock FROM ingredients WHERE id = ?').get(ingredientId);
   if (!ing) return null;
   const after = ing.track_stock ? round2(ing.stock + quantity) : ing.stock;
   if (ing.track_stock) db.prepare('UPDATE ingredients SET stock = ? WHERE id = ?').run(after, ingredientId);
-  db.prepare(`INSERT INTO ingredient_movements (ingredient_id, date, kind, quantity, stock_after, unit_cost, total_cost, order_id, supplier_id, notes, user_name)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(ingredientId, date || today(db), kind, round2(quantity), after, unitCost, totalCost, orderId, supplierId, notes || '', user || '');
+  db.prepare(`INSERT INTO ingredient_movements (ingredient_id, date, kind, quantity, stock_after, unit_cost, total_cost, order_id, supplier_id, notes, user_name, doc_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(ingredientId, date || today(db), kind, round2(quantity), after, unitCost, totalCost, orderId, supplierId, notes || '', user || '', docId || null);
   return after;
 }
 

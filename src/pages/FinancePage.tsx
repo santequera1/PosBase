@@ -2,9 +2,10 @@ import { useEffect, useMemo, useState } from 'react';
 import { ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, Tooltip, Legend, CartesianGrid } from 'recharts';
 import {
   Plus, Edit2, Trash2, X, Search, Landmark, Receipt, CalendarClock, Truck, FolderOpen, TrendingUp, TrendingDown,
-  Wallet, AlertTriangle, CheckCircle2, Banknote, CreditCard, ArrowLeftRight, Clock, Filter, BookOpen, Printer, Scale, BookMarked, HandCoins, ListTree, FileCheck2,
+  Wallet, AlertTriangle, CheckCircle2, Banknote, CreditCard, ArrowLeftRight, Clock, Filter, BookOpen, Printer, Scale, BookMarked, HandCoins, ListTree, FileCheck2, Paperclip,
 } from 'lucide-react';
-import { api } from '@/lib/api';
+import { api, type PurchaseDoc, type SupplierInvoice } from '@/lib/api';
+import { InvoiceUpload } from '@/components/common/InvoiceUpload';
 import { useStore } from '@/store/useStore';
 import { formatPrice, getColombiaTodayStr } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -38,6 +39,7 @@ interface Expense {
   status: 'paid' | 'pending'; dueDate: string | null; paidAt: string | null; invoiceNumber: string; notes: string;
   fromCashRegister: boolean; source: string; overdue?: boolean; dueSoon?: boolean; taxAmount?: number;
   retention?: number; retentionPct?: number; paidAmount?: number; balance?: number; supportDoc?: boolean; supportDocNumber?: string | null; supportDocStatus?: string | null; invoiceDate?: string | null; supplierNit?: string | null; daysToDue?: number | null; voidedAt?: string | null; voidReason?: string | null; voidedBy?: string | null;
+  docId?: number | null; docName?: string | null;
 }
 
 const KIND_META: Record<Kind, { label: string; short: string; className: string }> = {
@@ -142,6 +144,20 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
   });
   const [newSupplier, setNewSupplier] = useState('');
   const [supplierList, setSupplierList] = useState(suppliers);
+  // Factura adjunta; si es la electrónica (.zip / .xml) llena proveedor, número, fechas, IVA y total
+  const [doc, setDoc] = useState<Pick<PurchaseDoc, 'id' | 'filename'> | null>(expense?.docId ? { id: expense.docId, filename: expense.docName || 'Factura' } : null);
+  const [invoice, setInvoice] = useState<SupplierInvoice | null>(null);
+  const onInvoice = (d: PurchaseDoc | null, inv: SupplierInvoice | null) => {
+    setDoc(d); setInvoice(inv);
+    if (!inv) return;
+    const items = inv.lines.map(l => l.description).slice(0, 3).join(', ');
+    set({
+      supplierId: inv.supplier.id || 0, amount: String(inv.total), taxAmount: inv.iva ? String(inv.iva) : '', invoiceNumber: inv.number,
+      ...(inv.issueDate ? { invoiceDate: inv.issueDate, date: inv.issueDate } : {}), ...(inv.dueDate ? { dueDate: inv.dueDate } : {}),
+      description: `Factura ${inv.number}${inv.supplier.name ? ' de ' + inv.supplier.name : ''}${items ? ': ' + items : ''}`.slice(0, 200),
+    });
+  };
+  const invSupplier = invoice && !invoice.supplier.id && !form.supplierId && invoice.supplier.name ? invoice.supplier : null;
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
@@ -168,8 +184,15 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
     setSaving(true);
     setError('');
     try {
+      // Proveedor de la factura electrónica que aún no está creado
+      let supId = form.supplierId ? Number(form.supplierId) : null;
+      if (!supId && invSupplier && isAdmin) {
+        const s = await api.addSupplier({ name: invSupplier.name, legalName: invSupplier.name, nit: invSupplier.nit, dv: invSupplier.dv, docType: 'NIT' });
+        setSupplierList(l => [...l, s]); set({ supplierId: s.id }); supId = s.id;
+      }
       const payload = {
-        date: form.date, categoryId: Number(form.categoryId), supplierId: form.supplierId ? Number(form.supplierId) : null,
+        docId: doc?.id ?? null,
+        date: form.date, categoryId: Number(form.categoryId), supplierId: supId,
         description: form.description.trim(), amount: Number(form.amount), taxAmount: Number(form.taxAmount) || 0, paymentMethod: form.paymentMethod, status,
         dueDate: status === 'pending' ? form.dueDate || null : null, invoiceNumber: form.invoiceNumber, notes: form.notes,
         fromCashRegister: canCash && form.fromCashRegister,
@@ -185,6 +208,15 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
 
   return (
     <Modal title={expense ? 'Editar gasto' : 'Registrar gasto o compra'} onClose={onClose} wide>
+      <InvoiceUpload doc={doc} onChange={onInvoice} />
+      {invoice && (
+        <div className="rounded-xl bg-brand-card border border-border p-3 text-xs space-y-1" data-invoice-summary>
+          <p><b>Factura {invoice.number}</b>{invoice.supplier.name ? ` · ${invoice.supplier.name}` : ''} · total {formatPrice(invoice.total)}{invoice.iva ? ` · IVA ${formatPrice(invoice.iva)}` : ''}</p>
+          {invSupplier && <p className="text-amber-700">{isAdmin ? `El proveedor ${invSupplier.name} (NIT ${invSupplier.nit}) no está creado: se crea al guardar.` : `El proveedor ${invSupplier.name} no está creado.`}</p>}
+          {invoice.duplicate && <p className="text-red-700 font-semibold" data-invoice-duplicate>Ojo: esta factura ya está registrada (gasto N.º {expenseNumber(invoice.duplicate.number)}).</p>}
+          {invoice.lines.length > 0 && <p className="text-muted-foreground">Si son insumos y quieres que entren al inventario, regístrala mejor en <b>Menú → Inventario → Ingresar compra</b>: ahí queda también este gasto.</p>}
+        </div>
+      )}
       <div className="grid sm:grid-cols-2 gap-3">
         <div>
           <label className={LABEL}>Fecha</label>
@@ -595,6 +627,7 @@ const ExpensesTab = ({ categories, suppliers, isAdmin }: { categories: ExpenseCa
                   <span className="hidden sm:flex items-center gap-1 text-[11px] text-muted-foreground"><PM size={12} /> {PAYMENT_META[e.paymentMethod]?.label}</span>
                   {!e.voidedAt && <StatusPill e={e} />}
                   <p className="text-sm font-bold text-brand-primary w-24 text-right">{formatPrice(e.amount)}</p>
+                  {e.docId ? <button onClick={() => api.openPurchaseDoc(e.docId!).catch(err => setError(err.message))} title={`Ver la factura (${e.docName || ''})`} data-expense-doc className="p-1.5 rounded-lg text-brand-primary hover:bg-brand-button/5"><Paperclip size={14} /></button> : null}
                   <button onClick={() => printExpenseVoucher(e)} title="Imprimir comprobante" data-print-expense className="p-1.5 rounded-lg text-muted-foreground hover:text-brand-primary hover:bg-brand-button/5"><Printer size={14} /></button>
                   {e.source === 'manual' && !e.voidedAt && (
                     <div className="flex items-center">

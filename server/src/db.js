@@ -26,6 +26,7 @@ function getDb() {
     initAccountingSchema(db);
     initBranches(db);
     require('./inventory').initInventory(db);
+    require('./purchaseDocs').initPurchaseDocs(db);
     seedIfEmpty();
     syncSpecialProducts();
     backfillOrderCashier(db);

@@ -32,10 +32,11 @@ const EXP_SELECT = `
          COALESCE(e.retention, 0) AS retention, COALESCE(e.retention_pct, 0) AS retentionPct, COALESCE(e.paid_amount, 0) AS paidAmount,
          (e.amount - COALESCE(e.retention, 0) - COALESCE(e.paid_amount, 0)) AS balance,
          COALESCE(e.support_doc, 0) AS supportDoc, e.support_doc_number AS supportDocNumber, e.support_doc_status AS supportDocStatus, e.support_doc_issued_at AS supportDocIssuedAt,
-         e.invoice_date AS invoiceDate, s.nit AS supplierNit
+         e.invoice_date AS invoiceDate, s.nit AS supplierNit, e.doc_id AS docId, d.filename AS docName
   FROM expenses e
   JOIN expense_categories c ON c.id = e.category_id
-  LEFT JOIN suppliers s ON s.id = e.supplier_id`;
+  LEFT JOIN suppliers s ON s.id = e.supplier_id
+  LEFT JOIN purchase_docs d ON d.id = e.doc_id`;
 
 /* ------------------------------------------------------------------ */
 /* Períodos                                                             */
@@ -291,7 +292,10 @@ function validateExpense(db, body, cur = null) {
   if (invoiceDate && !isDate(invoiceDate)) return { error: 'Fecha de la factura inválida' };
   const supportDoc = body.supportDoc !== undefined ? (body.supportDoc ? 1 : 0) : (cur ? (cur.supportDoc ? 1 : 0) : 0);
   const finalDue = dueDate || (status === 'pending' && supplier && supplier.creditDays > 0 ? shiftDate(date, supplier.creditDays) : dueDate);
-  return { date, categoryId, supplierId, description, amount, paymentMethod, status, dueDate: finalDue, invoiceNumber, notes, taxAmount, retention, retentionPct, invoiceDate, supportDoc };
+  // Factura adjunta (PDF, foto o factura electrónica subida en /api/purchase-docs)
+  const docId = body.docId !== undefined ? (Number(body.docId) || null) : (cur ? cur.docId || null : null);
+  if (docId && !db.prepare('SELECT id FROM purchase_docs WHERE id = ?').get(docId)) return { error: 'La factura adjunta no existe' };
+  return { date, categoryId, supplierId, description, amount, paymentMethod, status, dueDate: finalDue, invoiceNumber, notes, taxAmount, retention, retentionPct, invoiceDate, supportDoc, docId };
 }
 
 router.post('/expenses', STAFF, (req, res) => {
@@ -313,7 +317,7 @@ router.post('/expenses', STAFF, (req, res) => {
   `).run(v.date, v.categoryId, v.supplierId, v.description, v.amount, v.taxAmount, v.paymentMethod, v.status, v.dueDate,
     v.status === 'paid' ? now(db) : null, v.invoiceNumber, v.notes, fromCash ? 1 : 0, cashMovementId, req.user?.name || '', v.retention, v.retentionPct, v.invoiceDate, v.supportDoc);
   const id = Number(info.lastInsertRowid);
-  db.prepare('UPDATE expenses SET branch_id = ? WHERE id = ?').run(require('../branches').currentBranch(), id);
+  db.prepare('UPDATE expenses SET branch_id = ?, doc_id = ? WHERE id = ?').run(require('../branches').currentBranch(), v.docId, id);
   if (v.status === 'paid') recordExpensePayment(db, { id }, { date: v.date, amount: payable, method: v.paymentMethod, notes: 'Pago registrado con el gasto', cashMovementId, createdBy: req.user?.name });
   if (v.supportDoc) issueSupportDoc(db, id);
   const row = db.prepare(`${EXP_SELECT} WHERE e.id = ?`).get(id);
@@ -332,9 +336,9 @@ router.put('/expenses/:id', ADMIN, (req, res) => {
   const paidAt = v.status === 'paid' ? (cur.paidAt || now(db)) : null;
   db.prepare(`
     UPDATE expenses SET date = ?, category_id = ?, supplier_id = ?, description = ?, amount = ?, tax_amount = ?, payment_method = ?, status = ?, due_date = ?, paid_at = ?, invoice_number = ?, notes = ?,
-      retention = ?, retention_pct = ?, invoice_date = ?, support_doc = ?
+      retention = ?, retention_pct = ?, invoice_date = ?, support_doc = ?, doc_id = ?
     WHERE id = ?
-  `).run(v.date, v.categoryId, v.supplierId, v.description, v.amount, v.taxAmount, v.paymentMethod, v.status, v.dueDate, paidAt, v.invoiceNumber, v.notes, v.retention, v.retentionPct, v.invoiceDate, v.supportDoc, id);
+  `).run(v.date, v.categoryId, v.supplierId, v.description, v.amount, v.taxAmount, v.paymentMethod, v.status, v.dueDate, paidAt, v.invoiceNumber, v.notes, v.retention, v.retentionPct, v.invoiceDate, v.supportDoc, v.docId, id);
   const payable = v.amount - v.retention;
   if (cur.cashMovementId && payable !== cur.amount - cur.retention) {
     db.prepare('UPDATE cash_movements SET amount = ?, reason = ? WHERE id = ?').run(payable, `Gasto: ${v.description}`, cur.cashMovementId);

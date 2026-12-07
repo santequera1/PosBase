@@ -175,15 +175,18 @@ router.put('/recipes/:productId', EDIT, (req, res) => {
 });
 
 /* ---------------- Movimientos: compras, mermas, ajustes y conteos ---------------- */
-// Compra (entrada de mercancía): lines = [{ ingredientId, quantity, totalCost? | unitCost? }], updateCost: actualiza el costo con el de esta compra
+// Compra (entrada de mercancía): lines = [{ ingredientId, quantity, totalCost? | unitCost?, sourceKey?, sourceQty? }], updateCost: actualiza el costo con el de esta compra.
+// docId: factura adjunta. supplierNit + sourceKey/sourceQty: recuerda a qué ingrediente (y con qué equivalencia) va cada producto de la factura del proveedor.
 router.post('/purchases', EDIT, (req, res) => {
   const db = getDb();
   const b = req.body || {};
-  const lines = (Array.isArray(b.lines) ? b.lines : []).map(l => ({ ingredientId: Number(l.ingredientId), quantity: num(l.quantity), totalCost: l.totalCost !== undefined && l.totalCost !== '' ? num(l.totalCost) : null, unitCost: l.unitCost !== undefined && l.unitCost !== '' ? num(l.unitCost) : null })).filter(l => l.ingredientId && l.quantity > 0);
+  const lines = (Array.isArray(b.lines) ? b.lines : []).map(l => ({ ingredientId: Number(l.ingredientId), quantity: num(l.quantity), totalCost: l.totalCost !== undefined && l.totalCost !== '' ? num(l.totalCost) : null, unitCost: l.unitCost !== undefined && l.unitCost !== '' ? num(l.unitCost) : null, sourceKey: l.sourceKey ? String(l.sourceKey) : '', sourceQty: num(l.sourceQty) })).filter(l => l.ingredientId && l.quantity > 0);
   if (!lines.length) return res.status(400).json({ error: 'Agrega al menos un ingrediente con su cantidad' });
   const date = isDate(b.date) ? b.date : today(db);
   const supplierId = Number(b.supplierId) || null;
   const updateCost = b.updateCost !== false;
+  const docId = Number(b.docId) || null;
+  if (docId && !db.prepare('SELECT id FROM purchase_docs WHERE id = ?').get(docId)) return res.status(400).json({ error: 'La factura adjunta no existe' });
   const out = [];
   const tx = db.transaction(() => {
     for (const l of lines) {
@@ -191,10 +194,11 @@ router.post('/purchases', EDIT, (req, res) => {
       if (!ing) continue;
       const unitCost = l.unitCost !== null ? l.unitCost : l.totalCost !== null ? l.totalCost / l.quantity : ing.cost;
       const total = l.totalCost !== null ? l.totalCost : Math.round(unitCost * l.quantity);
-      const after = INV.move(db, ing.id, l.quantity, 'compra', { unitCost: Math.round(unitCost * 100) / 100, totalCost: Math.round(total), supplierId, notes: String(b.notes || '').slice(0, 160), user: req.user?.name, date });
+      const after = INV.move(db, ing.id, l.quantity, 'compra', { unitCost: Math.round(unitCost * 100) / 100, totalCost: Math.round(total), supplierId, notes: String(b.notes || '').slice(0, 160), user: req.user?.name, date, docId });
       if (updateCost && unitCost > 0 && Math.abs(unitCost - ing.cost) > 0.001) { db.prepare('UPDATE ingredients SET cost = ? WHERE id = ?').run(Math.round(unitCost * 100) / 100, ing.id); INV.syncCostsForIngredient(db, ing.id); }
       out.push({ ingredientId: ing.id, name: ing.name, quantity: l.quantity, unitCost, total: Math.round(total), stock: after });
     }
+    if (b.supplierNit) require('../purchaseDocs').rememberItems(db, b.supplierNit, lines);
   });
   tx();
   res.status(201).json({ lines: out, total: out.reduce((a, l) => a + l.total, 0) });
@@ -237,7 +241,7 @@ router.post('/count', EDIT, (req, res) => {
 router.get('/movements', READ, (req, res) => {
   const db = getDb();
   let sql = `SELECT m.id, m.date, m.kind, m.quantity, m.stock_after AS stockAfter, m.unit_cost AS unitCost, m.total_cost AS totalCost, m.order_id AS orderId, m.notes, m.user_name AS userName,
-    i.id AS ingredientId, i.name AS ingredient, i.unit, s.name AS supplierName FROM ingredient_movements m JOIN ingredients i ON i.id = m.ingredient_id LEFT JOIN suppliers s ON s.id = m.supplier_id WHERE 1=1`;
+    i.id AS ingredientId, i.name AS ingredient, i.unit, s.name AS supplierName, m.doc_id AS docId FROM ingredient_movements m JOIN ingredients i ON i.id = m.ingredient_id LEFT JOIN suppliers s ON s.id = m.supplier_id WHERE 1=1`;
   const params = [];
   if (req.query.ingredientId) { sql += ' AND m.ingredient_id = ?'; params.push(Number(req.query.ingredientId)); }
   if (req.query.kind && INV.KINDS[req.query.kind]) { sql += ' AND m.kind = ?'; params.push(req.query.kind); }

@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Plus, Search, Upload, Trash2, PackagePlus, ClipboardCheck, AlertTriangle, ChefHat, TrendingUp, Download, X, Minus } from 'lucide-react';
+import { Plus, Search, Upload, Trash2, PackagePlus, ClipboardCheck, AlertTriangle, ChefHat, TrendingUp, Download, X, Minus, Paperclip } from 'lucide-react';
 import { toast } from 'sonner';
-import { api } from '@/lib/api';
+import { api, type PurchaseDoc, type SupplierInvoice } from '@/lib/api';
+import { InvoiceUpload } from '@/components/common/InvoiceUpload';
 import { useStore } from '@/store/useStore';
 import { formatPrice, getColombiaTodayStr } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -186,7 +187,7 @@ const IngredientDetail = ({ id, categories, startPrep = false, onClose }: { id: 
           <div className="max-h-72 overflow-y-auto">
             {d.movements.length === 0 ? <p className="p-3 text-xs text-muted-foreground">Sin movimientos.</p> : d.movements.map((m: any) => (
               <div key={m.id} className="flex justify-between gap-2 px-3 py-1.5 text-xs border-t border-border">
-                <span><b>{KIND_LABEL[m.kind] || m.kind}</b> · {fmtDate(m.date)}{m.orderId ? ` · venta #${m.orderId}` : ''}{m.supplierName ? ` · ${m.supplierName}` : ''}{m.notes ? ` · ${m.notes}` : ''}</span>
+                <span><b>{KIND_LABEL[m.kind] || m.kind}</b> · {fmtDate(m.date)}{m.orderId ? ` · venta #${m.orderId}` : ''}{m.supplierName ? ` · ${m.supplierName}` : ''}{m.notes ? ` · ${m.notes}` : ''}{m.docId ? <button type="button" onClick={e => { e.stopPropagation(); api.openPurchaseDoc(m.docId).catch(err => toast.error(err.message)); }} className="ml-1.5 inline-flex items-center gap-0.5 text-brand-primary font-semibold" data-mov-doc><Paperclip size={11} /> factura</button> : null}</span>
                 <span className={cn('font-semibold whitespace-nowrap', m.quantity < 0 ? 'text-red-700' : 'text-emerald-700')}>{m.quantity > 0 ? '+' : ''}{fmtQty(m.quantity)}</span>
               </div>
             ))}
@@ -345,6 +346,9 @@ const ImportIngredients = ({ onClose, onDone }: { onClose: () => void; onDone: (
 /* ======================================================================
  * Compras, mermas, ajustes y conteos
  * ====================================================================== */
+/** Unidades de la factura electrónica (códigos UN/ECE que usa la DIAN). */
+const UNIT_CODES: Record<string, string> = { '94': 'unid.', NIU: 'unid.', EA: 'unid.', H87: 'unid.', KGM: 'kg', GRM: 'g', LTR: 'l', MLT: 'ml', LBR: 'lb', BX: 'caja', PK: 'paquete', BG: 'bolsa', DZN: 'docena' };
+
 export const PurchaseModal = ({ preset, onClose, onSaved }: { preset?: any; onClose: () => void; onSaved: () => void }) => {
   const currentShift = useStore(s => s.currentShift);
   const refreshCurrentShift = useStore(s => s.refreshCurrentShift);
@@ -361,6 +365,22 @@ export const PurchaseModal = ({ preset, onClose, onSaved }: { preset?: any; onCl
   const [updateCost, setUpdateCost] = useState(true);
   const [lines, setLines] = useState<any[]>([{ ingredientId: preset?.id || 0, quantity: '', totalCost: '' }]);
   const [busy, setBusy] = useState(false);
+  // Factura adjunta; si es la electrónica, sus datos leídos llenan proveedor, fecha, número y líneas
+  const [doc, setDoc] = useState<PurchaseDoc | null>(null);
+  const [invoice, setInvoice] = useState<SupplierInvoice | null>(null);
+  const isAdmin = useStore(s => s.user?.role === 'admin');
+  const onInvoice = (d: PurchaseDoc | null, inv: SupplierInvoice | null) => {
+    setDoc(d); setInvoice(inv);
+    if (!inv) return;
+    setSupplierId(inv.supplier.id || 0);
+    if (inv.issueDate) setDate(inv.issueDate);
+    if (inv.number) setNotes(inv.number);
+    if (inv.lines.length) setLines(inv.lines.map(l => ({
+      ingredientId: l.suggestion?.ingredientId || 0,
+      quantity: l.suggestion ? String(Math.round(l.quantity * l.suggestion.factor * 1000) / 1000) : '',
+      totalCost: String(l.total), src: l, unsure: l.suggestion ? (!l.suggestion.remembered && !l.suggestion.unitSure) : true,
+    })));
+  };
   useEffect(() => {
     api.getIngredients().then(setIngs).catch(() => {}); api.getSuppliers().then(setSuppliers).catch(() => {});
     api.getExpenseCategories().then(cs => { const list = cs.filter((c: any) => c.kind !== 'payroll'); setCats(list); const mp = list.find((c: any) => c.plGroup === 'cost' || /materia|insumo/i.test(c.name)); setCategoryId((mp || list[0] || { id: 0 }).id); }).catch(() => {});
@@ -368,16 +388,29 @@ export const PurchaseModal = ({ preset, onClose, onSaved }: { preset?: any; onCl
   const setLine = (k: number, p: any) => setLines(ls => ls.map((l, i) => (i === k ? { ...l, ...p } : l)));
   const valid = lines.filter(l => l.ingredientId && Number(l.quantity) > 0);
   const total = valid.reduce((a, l) => a + (Number(l.totalCost) || 0), 0);
+  const outside = invoice ? lines.filter(l => l.src && !(l.ingredientId && Number(l.quantity) > 0)) : [];
+  const newSupplier = invoice && !invoice.supplier.id && invoice.supplier.name ? invoice.supplier : null;
   const save = async () => {
     setBusy(true);
     try {
-      const r = await api.addPurchase({ supplierId: supplierId || null, date, notes, updateCost, lines: valid.map(l => ({ ingredientId: Number(l.ingredientId), quantity: Number(l.quantity), totalCost: l.totalCost === '' ? undefined : Number(l.totalCost) })) });
+      // Proveedor de la factura electrónica que aún no está creado
+      let supId = supplierId;
+      if (!supId && newSupplier && isAdmin) {
+        try { const s = await api.addSupplier({ name: newSupplier.name, legalName: newSupplier.name, nit: newSupplier.nit, dv: newSupplier.dv, docType: 'NIT' }); supId = s.id; setSupplierId(s.id); }
+        catch (e: any) { toast.error(`No se pudo crear el proveedor: ${e.message}`); }
+      }
+      const r = await api.addPurchase({
+        supplierId: supId || null, date, notes, updateCost, docId: doc?.id, supplierNit: invoice?.supplier.nit || undefined,
+        lines: valid.map(l => ({ ingredientId: Number(l.ingredientId), quantity: Number(l.quantity), totalCost: l.totalCost === '' ? undefined : Number(l.totalCost), sourceKey: l.src?.key, sourceQty: l.src?.quantity })),
+      });
       let msg = `Compra registrada: ${r.lines.length} ingrediente(s) · ${formatPrice(r.total)}`;
       if (withExpense && r.total > 0) {
         try {
-          const desc = 'Compra de inventario: ' + r.lines.map((l: any) => `${l.name} x${fmtQty(l.quantity)}`).join(', ');
+          const items = r.lines.map((l: any) => `${l.name} x${fmtQty(l.quantity)}`).join(', ');
+          const desc = invoice ? `Factura ${invoice.number}${invoice.supplier.name ? ' de ' + invoice.supplier.name : ''}: ${items}` : 'Compra de inventario: ' + items;
           await api.addExpense({
-            date, categoryId, supplierId: supplierId || null, description: desc.slice(0, 200), amount: r.total,
+            date, categoryId, supplierId: supId || null, description: desc.slice(0, 200), amount: invoice?.total || r.total,
+            taxAmount: invoice?.iva || 0, invoiceDate: invoice?.issueDate || null, dueDate: pay === 'credit' && invoice?.dueDate ? invoice.dueDate : null, docId: doc?.id,
             paymentMethod: pay === 'cash_register' ? 'cash' : pay, status: pay === 'credit' ? 'pending' : 'paid',
             fromCashRegister: pay === 'cash_register', invoiceNumber: notes, notes: 'Registrado desde Inventario → Ingresar compra',
           });
@@ -391,6 +424,15 @@ export const PurchaseModal = ({ preset, onClose, onSaved }: { preset?: any; onCl
   };
   return (
     <Modal title="Ingresar compra (entrada de mercancía)" onClose={onClose} wide>
+      <InvoiceUpload doc={doc} onChange={onInvoice} />
+      {invoice && (
+        <div className="rounded-xl bg-brand-card border border-border p-3 text-xs space-y-1" data-invoice-summary>
+          <p><b>Factura {invoice.number}</b>{invoice.supplier.name ? ` · ${invoice.supplier.name}` : ''}{invoice.supplier.nit ? ` · NIT ${invoice.supplier.nit}${invoice.supplier.dv ? '-' + invoice.supplier.dv : ''}` : ''}</p>
+          <p className="text-muted-foreground">Total {formatPrice(invoice.total)}{invoice.iva ? ` · IVA ${formatPrice(invoice.iva)}` : ''} · {invoice.lines.length} producto(s). Revisa a qué ingrediente va cada uno y cuánto es en su unidad; la próxima factura de este proveedor ya llega asociada.</p>
+          {newSupplier && <p className="text-amber-700" data-invoice-new-supplier>{isAdmin ? `El proveedor ${newSupplier.name} no está creado: se crea al registrar la compra.` : `El proveedor ${newSupplier.name} no está creado; pídele al administrador que lo cree.`}</p>}
+          {invoice.duplicate && <p className="text-red-700 font-semibold" data-invoice-duplicate>Ojo: esta factura ya está registrada en Finanzas (gasto N.º {invoice.duplicate.number}). Si la vuelves a registrar, quedará dos veces.</p>}
+        </div>
+      )}
       <div className="grid sm:grid-cols-3 gap-2">
         <div><label className={LABEL}>Proveedor</label><NiceSelect value={String(supplierId)} onChange={e => setSupplierId(Number(e.target.value))} className={INPUT}><option value="0">Sin proveedor</option>{suppliers.map(s => <option key={s.id} value={String(s.id)}>{s.name}</option>)}</NiceSelect></div>
         <div><label className={LABEL}>Fecha</label><input type="date" value={date} onChange={e => setDate(e.target.value)} className={INPUT} /></div>
@@ -401,15 +443,20 @@ export const PurchaseModal = ({ preset, onClose, onSaved }: { preset?: any; onCl
           const ing = ings.find(i => i.id === Number(l.ingredientId));
           const unit = ing ? Number(l.totalCost) / (Number(l.quantity) || 1) : 0;
           return (
-            <div key={k} className="grid grid-cols-[1fr_90px_110px_28px] gap-2 items-end">
-              <div><label className={LABEL}>Ingrediente</label><NiceSelect value={String(l.ingredientId || 0)} onChange={e => setLine(k, { ingredientId: Number(e.target.value) })} className={INPUT} data-purchase-ing={k}><option value="0">Elige…</option>{ings.map(i => <option key={i.id} value={String(i.id)}>{i.name} ({unitLabel(i.unit)})</option>)}</NiceSelect></div>
+            <div key={k} className={cn(l.src && 'rounded-xl border border-border p-2')} data-purchase-line={k}>
+            {l.src && <p className="text-[11px] mb-1.5 flex flex-wrap gap-x-2"><span className="font-semibold text-brand-dark">📄 {l.src.description}</span><span className="text-muted-foreground">factura: {fmtQty(l.src.quantity)} {UNIT_CODES[l.src.unitCode] || l.src.unitCode || 'unid.'} · {formatPrice(l.src.total)}</span>{l.src.suggestion?.remembered && <span className="text-emerald-700">· asociado antes</span>}</p>}
+            <div className="grid grid-cols-[1fr_90px_110px_28px] gap-2 items-end">
+              <div><label className={LABEL}>Ingrediente</label><NiceSelect value={String(l.ingredientId || 0)} onChange={e => setLine(k, { ingredientId: Number(e.target.value), ...(l.src && l.quantity === '' ? { quantity: String(l.src.quantity) } : {}) })} className={INPUT} data-purchase-ing={k}><option value="0">{l.src ? 'No va al inventario' : 'Elige…'}</option>{ings.map(i => <option key={i.id} value={String(i.id)}>{i.name} ({unitLabel(i.unit)})</option>)}</NiceSelect></div>
               <div><label className={LABEL}>Cantidad{ing ? ` (${unitLabel(ing.unit)})` : ''}</label><input type="number" min={0} value={l.quantity} onChange={e => setLine(k, { quantity: e.target.value })} className={cn(INPUT, 'font-mono')} data-purchase-qty={k} /></div>
               <div><label className={LABEL}>Valor total</label><input type="number" min={0} value={l.totalCost} onChange={e => setLine(k, { totalCost: e.target.value })} placeholder={ing && Number(l.quantity) ? String(Math.round(ing.cost * Number(l.quantity))) : ''} className={cn(INPUT, 'font-mono')} data-purchase-total={k} />{ing && Number(l.totalCost) > 0 && Number(l.quantity) > 0 && <span className="text-[10px] text-muted-foreground">{formatPrice(Math.round(unit))} / {unitLabel(ing.unit)}</span>}</div>
               <button onClick={() => setLines(ls => ls.filter((_, i) => i !== k))} disabled={lines.length === 1} className="h-9 text-muted-foreground disabled:opacity-30" title="Quitar"><X size={15} /></button>
             </div>
+            {l.src && ing && l.unsure && Number(l.quantity) === l.src.quantity && <p className="text-[10px] text-amber-700 mt-1">La factura dice {fmtQty(l.src.quantity)} {UNIT_CODES[l.src.unitCode] || 'unid.'}: escribe cuántos {unitLabel(ing.unit)} son en total (por ejemplo, 2 bultos de 25 kg = 50).</p>}
+            </div>
           );
         })}
         <button onClick={() => setLines(ls => [...ls, { ingredientId: 0, quantity: '', totalCost: '' }])} className="text-xs font-semibold text-brand-primary flex items-center gap-1"><Plus size={12} /> Otro ingrediente</button>
+        {outside.length > 0 && <p className="text-[11px] text-muted-foreground" data-invoice-outside>{outside.length} producto(s) de la factura no entran al inventario ({outside.map(l => l.src.description).slice(0, 3).join(', ')}{outside.length > 3 ? '…' : ''}). El gasto sí queda por el total de la factura.</p>}
       </div>
       <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={updateCost} onChange={e => setUpdateCost(e.target.checked)} /> Actualizar el costo de cada ingrediente con el de esta compra (recalcula el costo de los productos)</label>
       <div className="rounded-xl border border-border p-3 space-y-2" data-purchase-expense>
@@ -431,7 +478,7 @@ export const PurchaseModal = ({ preset, onClose, onSaved }: { preset?: any; onCl
         )}
         {!withExpense && <p className="text-[11px] text-amber-700">Solo suma al inventario; el pago al proveedor tendrás que registrarlo en Finanzas → Gastos.</p>}
       </div>
-      <button onClick={save} disabled={busy || valid.length === 0 || (withExpense && !categoryId)} className="w-full py-2.5 rounded-xl gradient-primary text-primary-foreground text-sm font-bold disabled:opacity-40" data-purchase-save>Registrar compra{total ? ` · ${formatPrice(total)}` : ''}</button>
+      <button onClick={save} disabled={busy || valid.length === 0 || (withExpense && !categoryId)} className="w-full py-2.5 rounded-xl gradient-primary text-primary-foreground text-sm font-bold disabled:opacity-40" data-purchase-save>Registrar compra{total ? ` · ${formatPrice(total)}${invoice && withExpense && invoice.total !== total ? ` al inventario · gasto ${formatPrice(invoice.total)}` : ''}` : ''}</button>
     </Modal>
   );
 };
@@ -507,7 +554,7 @@ export const StockTab = () => {
         <div className="max-h-96 overflow-y-auto">
           {mov.length === 0 ? <p className="p-4 text-xs text-muted-foreground">Sin movimientos.</p> : mov.map(m => (
             <div key={m.id} className="flex justify-between gap-2 px-3 py-1.5 text-xs border-t border-border">
-              <span><b className="uppercase">{m.ingredient}</b> · {KIND_LABEL[m.kind] || m.kind} · {fmtDate(m.date)}{m.orderId ? ` · venta #${m.orderId}` : ''}{m.supplierName ? ` · ${m.supplierName}` : ''}{m.notes ? ` · ${m.notes}` : ''}</span>
+              <span><b className="uppercase">{m.ingredient}</b> · {KIND_LABEL[m.kind] || m.kind} · {fmtDate(m.date)}{m.orderId ? ` · venta #${m.orderId}` : ''}{m.supplierName ? ` · ${m.supplierName}` : ''}{m.notes ? ` · ${m.notes}` : ''}{m.docId ? <button type="button" onClick={e => { e.stopPropagation(); api.openPurchaseDoc(m.docId).catch(err => toast.error(err.message)); }} className="ml-1.5 inline-flex items-center gap-0.5 text-brand-primary font-semibold" data-mov-doc><Paperclip size={11} /> factura</button> : null}</span>
               <span className={cn('font-semibold whitespace-nowrap', m.quantity < 0 ? 'text-red-700' : 'text-emerald-700')}>{m.quantity > 0 ? '+' : ''}{fmtQty(m.quantity)} {unitLabel(m.unit)}{m.totalCost ? ` · ${formatPrice(Math.abs(m.totalCost))}` : ''}</span>
             </div>
           ))}

@@ -15,6 +15,8 @@ while IFS=$'\t' read -r slug dir port domain pm2name; do
   (cd "$dir/server" && node -e "require('better-sqlite3')('$db').backup('$BACKUPS/$slug/diario-$stamp.db').then(()=>console.log('$(date "+%F %T") $slug ok'))") || echo "$(date "+%F %T") $slug FALLÓ"
   # Facturas electrónicas guardadas (PDF/XML) también
   [[ -d "$dir/server/einvoices" ]] && tar -czf "$BACKUPS/$slug/facturas-$stamp.tgz" -C "$dir/server" einvoices 2>/dev/null
+  # Facturas de compra subidas (PDF, fotos y XML de proveedores)
+  [[ -d "$dir/server/facturas-compra" ]] && tar -czf "$BACKUPS/$slug/facturas-compra-$stamp.tgz" -C "$dir/server" facturas-compra 2>/dev/null
   find "$BACKUPS/$slug" -name 'diario-*.db' -mtime +"$KEEP_DAYS" -delete
   find "$BACKUPS/$slug" -name 'facturas-*.tgz' -mtime +"$KEEP_DAYS" -delete
 done < "$REGISTRY"

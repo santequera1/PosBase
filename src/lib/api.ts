@@ -1,5 +1,13 @@
 const API_URL = import.meta.env.VITE_API_URL || '/api';
 
+export interface PurchaseDoc { id: number; filename: string; mime: string; size: number }
+export interface SupplierInvoiceLine { key: string; code: string; description: string; quantity: number; unitCode: string; base: number; tax: number; total: number; suggestion?: { ingredientId: number; factor: number; remembered: boolean; unitSure?: boolean } }
+export interface SupplierInvoice {
+  number: string; issueDate: string; dueDate: string; subtotal: number; iva: number; otherTax: number; total: number;
+  supplier: { name: string; nit: string; dv: string; id: number | null; existingName: string | null };
+  duplicate: { id: number; number: number } | null; lines: SupplierInvoiceLine[];
+}
+
 function getToken(): string | null {
   return localStorage.getItem('token');
 }
@@ -395,6 +403,19 @@ export const api = {
   getRecipe: (productId: number) => request<any>(`/inventory/recipes/${productId}`),
   saveRecipe: (productId: number, items: Array<{ ingredientId: number; quantity: number }>) => request<any>(`/inventory/recipes/${productId}`, { method: 'PUT', body: JSON.stringify({ items }) }),
   addPurchase: (data: any) => request<any>('/inventory/purchases', { method: 'POST', body: JSON.stringify(data) }),
+  // Facturas de compra: PDF, foto o la factura electrónica (.zip / .xml) del proveedor
+  uploadPurchaseDoc: (filename: string, data: string) => request<{ doc: PurchaseDoc; invoice: SupplierInvoice | null }>('/purchase-docs', { method: 'POST', body: JSON.stringify({ filename, data }) }),
+  getPurchaseDocInvoice: (id: number) => request<{ invoice: SupplierInvoice | null }>(`/purchase-docs/${id}/invoice`),
+  /** Abre la factura en otra pestaña (la descarga con la sesión, porque el enlace directo no lleva el token). */
+  openPurchaseDoc: async (id: number) => {
+    const w = window.open('', '_blank');
+    const token = getToken();
+    const res = await fetch(`${API_URL}/purchase-docs/${id}`, { headers: token ? { Authorization: `Bearer ${token}` } : {} });
+    if (!res.ok) { w?.close(); const body = await res.json().catch(() => ({})); throw new Error(body.error || 'No se pudo abrir la factura'); }
+    const url = URL.createObjectURL(await res.blob());
+    if (w) w.location.href = url; else window.open(url, '_blank');
+    setTimeout(() => URL.revokeObjectURL(url), 120000);
+  },
   adjustIngredient: (data: any) => request<any>('/inventory/adjust', { method: 'POST', body: JSON.stringify(data) }),
   countInventory: (counts: any[], notes = '') => request<any>('/inventory/count', { method: 'POST', body: JSON.stringify({ counts, notes }) }),
   getIngredientMovements: (params: Record<string, any> = {}) => request<any>(`/inventory/movements${qstr(params)}`),
