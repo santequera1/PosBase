@@ -76,10 +76,10 @@ export const BranchSwitcher = ({ compact, sidebar, collapsed }: { compact?: bool
   );
   function menu(pos: string) {
     return (
-        <div className={cn('absolute w-64 bg-white border border-border rounded-2xl shadow-elevated z-50 p-1', pos)} data-branch-menu>
+        <div className={cn('absolute w-64 bg-white text-brand-dark border border-border rounded-2xl shadow-elevated z-50 p-1', pos)} data-branch-menu>
           <p className="px-3 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wide text-muted-foreground">Sede activa</p>
           {branches.map(b => (
-            <button key={b.id} onClick={() => choose(b.id)} data-branch-option={b.id} className={cn('w-full flex items-center gap-2 px-3 py-2 rounded-xl text-sm text-left hover:bg-brand-card', b.id === branchId && 'font-bold text-brand-dark')}>
+            <button key={b.id} onClick={() => choose(b.id)} data-branch-option={b.id} className={cn('w-full flex items-center gap-2 px-3 py-2 rounded-xl text-sm text-left text-brand-dark hover:bg-brand-card', b.id === branchId && 'font-bold')}>
               <span className="w-4">{b.id === branchId && <Check size={14} className="text-brand-primary" />}</span>
               <span className="flex-1 truncate">{b.name}</span>
               {!b.active && <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">en preparación</span>}
