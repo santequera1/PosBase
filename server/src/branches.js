@@ -43,12 +43,14 @@ function initBranches(db) {
   try { addCol(db, 'users', 'branch_id', 'INTEGER'); } catch { /* sin usuarios */ }
   try { addCol(db, 'employees', 'branch_id', 'INTEGER'); } catch { /* sin personal */ }
   try { addCol(db, 'branches', 'receipt_logo', 'TEXT'); } catch { /* */ }
+  // Marca propia de una sede (logos, colores y letras): JSON con lo que cambia frente a la marca general
+  try { addCol(db, 'branches', 'brand', 'TEXT'); } catch { /* */ }
   try { addCol(db, 'print_agents', 'branch_id', 'INTEGER'); } catch { /* la tabla aún no existe */ }
   try { db.exec('CREATE INDEX IF NOT EXISTS idx_orders_branch ON orders(branch_id, created_at)'); } catch { /* */ }
 }
 
 const parseLogo = v => { try { const l = JSON.parse(v || 'null'); return l && l.on && l.w && l.h && l.data ? l : null; } catch { return null; } };
-const mapBranch = r => ({ id: r.id, name: r.name, address: r.address || '', phone: r.phone || '', invoicePrefix: r.invoice_prefix || '', color: r.color || '', active: Boolean(r.active), sortOrder: r.sort_order, receiptLogo: parseLogo(r.receipt_logo) });
+const mapBranch = r => ({ id: r.id, name: r.name, address: r.address || '', phone: r.phone || '', invoicePrefix: r.invoice_prefix || '', color: r.color || '', active: Boolean(r.active), sortOrder: r.sort_order, receiptLogo: parseLogo(r.receipt_logo), hasBrand: Boolean(r.brand) });
 
 /** Ids de las sedes activas. */
 const activeBranchIds = db => { try { return db.prepare('SELECT id FROM branches WHERE active = 1 ORDER BY sort_order, id').all().map(r => Number(r.id)); } catch { return [1]; } };
@@ -123,4 +125,35 @@ function branchWhere(alias, q = {}) {
   return { sql: ` AND ${col} = ?`, params: [id] };
 }
 
-module.exports = { ctx, initBranches, listBranches, mapBranch, branchMiddleware, currentBranch, branchWhere, invalidateCache, activeBranchIds, originSql, userBranchId, forceBranch, adminPreviewBranch, parseLogo };
+/**
+ * Marca por sede: la sede principal (la 1) usa la marca general (Configuración → Marca); cada otra sede puede tener
+ * su propio logo, colores y letras. Lo que la sede no cambia se toma de la marca general.
+ */
+const BRAND_KEYS = ['logoUrl', 'logoDarkUrl', 'logoSmallUrl', 'logoLoginUrl', 'faviconUrl', 'appleIconUrl', 'loginImageUrl', 'ogImageUrl', 'theme'];
+function readBrand(db, branchId) {
+  if (!branchId || Number(branchId) === 1) return null;
+  try { const r = db.prepare('SELECT brand FROM branches WHERE id = ?').get(Number(branchId)); const b = r && r.brand ? JSON.parse(r.brand) : null; return b && typeof b === 'object' ? b : null; } catch { return null; }
+}
+/** Sede cuya marca se edita en esta petición (null = la marca general): una sede distinta de la principal cuando hay varias. */
+function brandTarget(db, req) {
+  const id = Number(req.branchId || 0);
+  if (!id || id === 1) return null;
+  try { return db.prepare('SELECT COUNT(*) AS c FROM branches').get().c > 1 && db.prepare('SELECT id FROM branches WHERE id = ?').get(id) ? id : null; } catch { return null; }
+}
+function writeBrand(db, branchId, patch) {
+  const cur = readBrand(db, branchId) || {};
+  for (const [k, v] of Object.entries(patch)) { if (!BRAND_KEYS.includes(k)) continue; if (v === null || v === '') delete cur[k]; else cur[k] = v; }
+  db.prepare('UPDATE branches SET brand = ? WHERE id = ?').run(Object.keys(cur).length ? JSON.stringify(cur) : null, Number(branchId));
+  return cur;
+}
+/** Mezcla la marca de la sede sobre un objeto de ajustes (theme va como texto JSON, igual que en settings). */
+function withBranchBrand(db, branchId, settings, themeAsObject = false) {
+  const b = readBrand(db, branchId);
+  if (!b) return settings;
+  const out = { ...settings };
+  for (const k of BRAND_KEYS) if (b[k] !== undefined && b[k] !== '') out[k] = k === 'theme' ? (themeAsObject ? b.theme : JSON.stringify(b.theme)) : b[k];
+  out.brandBranchId = Number(branchId);
+  return out;
+}
+
+module.exports = { BRAND_KEYS, readBrand, brandTarget, writeBrand, withBranchBrand, ctx, initBranches, listBranches, mapBranch, branchMiddleware, currentBranch, branchWhere, invalidateCache, activeBranchIds, originSql, userBranchId, forceBranch, adminPreviewBranch, parseLogo };

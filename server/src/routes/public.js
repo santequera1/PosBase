@@ -32,7 +32,8 @@ router.get('/branding', (req, res) => {
     }
   }
   res.set('Cache-Control', 'no-store');
-  res.json(out);
+  // En el equipo de una sede con marca propia, la pantalla de acceso ya sale con su logo y colores
+  res.json(require('../branches').withBranchBrand(db, req.branchId, out, true));
 });
 
 module.exports = router;

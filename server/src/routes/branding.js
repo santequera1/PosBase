@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { getDb } = require('../db');
 const { requireRole } = require('../auth');
+const { brandTarget, writeBrand } = require('../branches');
 
 const router = Router();
 
@@ -58,8 +59,11 @@ router.put('/theme', requireRole('admin'), (req, res) => {
   if (!clean.primary || !clean.accent || !clean.background) {
     return res.status(400).json({ error: 'Se requieren los colores principal, acento y fondo' });
   }
-  setSetting(getDb(), 'theme', JSON.stringify(clean));
-  res.json({ success: true, theme: clean });
+  // Estando en otra sede (la heladería), el tema es el de esa sede; en la principal, el general
+  const target = brandTarget(getDb(), req);
+  if (target) writeBrand(getDb(), target, { theme: clean });
+  else setSetting(getDb(), 'theme', JSON.stringify(clean));
+  res.json({ success: true, theme: clean, branchId: target });
 });
 
 // POST /api/branding/image  { kind: 'logo'|'logoLogin'|'favicon'|'appleIcon', filename, data: dataURL }
@@ -76,8 +80,10 @@ router.post('/image', requireRole('admin'), (req, res) => {
 
     const name = `${kind}_${Date.now()}${ext}`;
     const url = saveFile('branding', name, parsed.buffer);
-    setSetting(getDb(), settingKey, url);
-    res.json({ success: true, url, key: settingKey });
+    const target = brandTarget(getDb(), req);
+    if (target) writeBrand(getDb(), target, { [settingKey]: url });
+    else setSetting(getDb(), settingKey, url);
+    res.json({ success: true, url, key: settingKey, branchId: target });
   } catch (err) {
     console.error('Error guardando imagen de marca:', err);
     res.status(500).json({ error: 'No se pudo guardar la imagen' });
@@ -88,8 +94,11 @@ router.post('/image', requireRole('admin'), (req, res) => {
 router.delete('/image/:kind', requireRole('admin'), (req, res) => {
   const settingKey = IMAGE_KINDS[req.params.kind];
   if (!settingKey) return res.status(400).json({ error: 'Tipo de imagen inválido' });
-  setSetting(getDb(), settingKey, '');
-  res.json({ success: true, key: settingKey });
+  // En una sede con marca propia, quitar la imagen vuelve a la de la marca general
+  const target = brandTarget(getDb(), req);
+  if (target) writeBrand(getDb(), target, { [settingKey]: null });
+  else setSetting(getDb(), settingKey, '');
+  res.json({ success: true, key: settingKey, branchId: target });
 });
 
 // POST /api/branding/font  { family, filename, data: dataURL }

@@ -437,6 +437,7 @@ export const api = {
   getBranches: (all = false) => request<any>(`/branches${all ? '?all=1' : ''}`),
   addBranch: (data: any) => request<any>('/branches', { method: 'POST', body: JSON.stringify(data) }),
   updateBranch: (id: number, data: any) => request<any>(`/branches/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  resetBranchBrand: (id: number) => request<any>(`/branches/${id}/brand`, { method: 'DELETE' }),
   assignCategoryBranches: (assign: Record<number, number | null>) => request<any>('/branches/categories/assign', { method: 'PUT', body: JSON.stringify({ assign }) }),
   saveBranchLogo: (id: number, logo: { on: boolean; w?: number; h?: number; data?: string }) => request<any>(`/branches/${id}/receipt-logo`, { method: 'PUT', body: JSON.stringify(logo) }),
   importEmployees: (rows: any[], dryRun: boolean) => request<any>('/staff/employees/import', { method: 'POST', body: JSON.stringify({ rows, dryRun }) }),

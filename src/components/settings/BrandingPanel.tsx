@@ -137,6 +137,16 @@ const BrandingPanel = () => {
   const [busy, setBusy] = useState<string>('');
   const [fontFamilyName, setFontFamilyName] = useState('');
   const [faviconBg, setFaviconBg] = useState<'transparent' | 'dark'>('dark');
+  // Marca por sede: estando en una sede distinta de la principal (y con varias sedes), lo que se cambia aquí es solo de esa sede
+  const branches = useStore(s => s.branches);
+  const branchId = useStore(s => s.branchId);
+  const curBranch = branches.find(b => b.id === branchId);
+  const otherSede = branches.length > 1 && branchId !== 1 && Boolean(curBranch);
+  const mainName = branches.find(b => b.id === 1)?.name || businessName;
+  const resetSedeBrand = async () => {
+    if (!curBranch || !confirm(`¿Quitar la marca propia de ${curBranch.name}? Volverá a verse con la marca general (${mainName}).`)) return;
+    try { await api.resetBranchBrand(curBranch.id); await useStore.getState().initialize(); } catch (e: any) { setError(e.message); }
+  };
   const receiptLogo = useStore(s => s.receiptLogo);
   const receiptLogoAuto = useStore(s => s.receiptLogoAuto);
   const [receiptWidth, setReceiptWidth] = useState<number>(receiptLogo?.w || 256);
@@ -214,11 +224,11 @@ const BrandingPanel = () => {
       }
       setBranding(patch);
       // El logo del recibo sale solo de este logo (el de fondo claro manda) mientras nadie suba uno a mano en Recibos
-      if (useStore.getState().receiptLogoAuto && (kind === 'logoLogin' || (kind === 'logo' && !branding.logoLoginUrl))) {
+      if (!otherSede && useStore.getState().receiptLogoAuto && (kind === 'logoLogin' || (kind === 'logo' && !branding.logoLoginUrl))) {
         try { await generateReceiptLogo(data, receiptWidth); } catch (e: any) { setError('El logo se subió, pero no se pudo preparar para los recibos: ' + (e.message || '')); }
       }
       // La imagen para compartir el enlace sale del logo principal sobre el color de la barra, mientras nadie suba una a mano
-      if (useStore.getState().branding.ogImageAuto && kind === 'logo') {
+      if (!otherSede && useStore.getState().branding.ogImageAuto && kind === 'logo') {
         try { await uploadShareImage(data); } catch (e: any) { setError('El logo se subió, pero no se pudo preparar la imagen para compartir: ' + (e.message || '')); }
       }
     } catch (e: any) {
@@ -335,6 +345,16 @@ const BrandingPanel = () => {
 
   return (
     <div className="space-y-4 font-sans">
+      {branches.length > 1 && curBranch && (
+        <div className={cn('rounded-xl border p-3 text-xs flex flex-wrap items-center justify-between gap-2', otherSede ? 'bg-violet-50 border-violet-200 text-violet-900' : 'bg-amber-50 border-amber-200 text-amber-900')} data-brand-sede={curBranch.id}>
+          <p className="flex-1 min-w-[16rem]">
+            {otherSede
+              ? <>Estás cambiando la marca de <b>{curBranch.name}</b>: el logo, los colores y las letras que pongas aquí son solo de esta sede. Lo que no cambies se toma de la marca de {mainName}. El logo del recibo de esta sede está en Configuración → Sedes.</>
+              : <>Estás cambiando la marca de <b>{curBranch.name}</b> (la sede principal). Las otras sedes la usan mientras no tengan la suya: para darle su propia marca a otra sede, cámbiate a esa sede con el selector y vuelve aquí.</>}
+          </p>
+          {otherSede && curBranch.hasBrand && <button type="button" onClick={resetSedeBrand} className="px-3 py-1.5 rounded-lg border border-violet-300 bg-white text-violet-900 font-semibold hover:bg-violet-100" data-brand-reset>Usar la marca general</button>}
+        </div>
+      )}
       {/* ---------- Colores ---------- */}
       <section className="bg-card rounded-xl border border-border p-4 shadow-card space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
@@ -561,7 +581,7 @@ const BrandingPanel = () => {
             </div>
           </div>
 
-          <div className="space-y-2" data-receipt-logo-slot>
+          {!otherSede && <><div className="space-y-2" data-receipt-logo-slot>
             <p className="text-xs font-medium text-muted-foreground">Recibos e impresiones</p>
             <div className="h-28 rounded-lg border border-border bg-white paper flex items-center justify-center p-3">
               {receiptLogo ? <img src={rasterToPng(receiptLogo)} alt="Logo del recibo" className="max-h-full max-w-full object-contain" style={{ imageRendering: 'pixelated' }} data-receipt-logo-preview />
@@ -597,7 +617,7 @@ const BrandingPanel = () => {
               {branding.ogImageUrl && <button type="button" onClick={removeShareImage} className="px-3 py-2 rounded-lg border border-border text-xs text-muted-foreground hover:text-red-600" data-share-remove><Trash2 size={13} /></button>}
             </div>
             <p className="text-[10px] text-muted-foreground leading-snug">{branding.ogImageAuto ? 'Es la miniatura que ve quien recibe el enlace del sistema. Se genera sola del logo principal sobre el color de la barra (JPG 1200×630).' : 'Tiene una imagen subida a mano; "Generar del logo" vuelve a usar el de la marca.'}</p>
-          </div>
+          </div></>}
         </div>
       </section>
 

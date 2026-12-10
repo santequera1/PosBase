@@ -11,7 +11,8 @@ router.get('/', (req, res) => {
   for (const row of rows) {
     settings[row.key] = row.value === '' || row.value === null || isNaN(row.value) ? row.value : Number(row.value);
   }
-  res.json(settings);
+  // Marca propia de la sede activa (logo y colores de la heladería, por ejemplo)
+  res.json(require('../branches').withBranchBrand(db, req.branchId, settings));
 });
 
 // Clave del módulo de IA para WhatsApp (solo admin). Se define en server/.env (WHATSAPP_AI_API_KEY).
@@ -47,7 +48,8 @@ router.put('/', requireRole('admin'), (req, res) => {
   for (const row of rows) {
     settings[row.key] = row.value === '' || row.value === null || isNaN(row.value) ? row.value : Number(row.value);
   }
-  res.json(settings);
+  // Marca propia de la sede activa (logo y colores de la heladería, por ejemplo)
+  res.json(require('../branches').withBranchBrand(db, req.branchId, settings));
 });
 
 module.exports = router;

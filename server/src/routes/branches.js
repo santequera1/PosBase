@@ -36,6 +36,15 @@ router.put('/:id/receipt-logo', ADMIN, (req, res) => {
   res.json(mapBranch(db.prepare('SELECT * FROM branches WHERE id = ?').get(cur.id)));
 });
 
+// Quitar la marca propia de una sede: vuelve a verse con la marca general
+router.delete('/:id/brand', ADMIN, (req, res) => {
+  const db = getDb();
+  const cur = db.prepare('SELECT id FROM branches WHERE id = ?').get(Number(req.params.id));
+  if (!cur) return res.status(404).json({ error: 'Sede no encontrada' });
+  db.prepare('UPDATE branches SET brand = NULL WHERE id = ?').run(cur.id);
+  res.json(mapBranch(db.prepare('SELECT * FROM branches WHERE id = ?').get(cur.id)));
+});
+
 function payload(b, cur = {}) {
   return {
     name: b.name !== undefined ? String(b.name).trim().slice(0, 60) : cur.name,

@@ -57,6 +57,8 @@ export const AppLayout = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { user, logout, orders, sidebarCollapsed, toggleSidebar, businessName, branding, setModeOverride, restaurant, hiddenViews } = useStore();
+  // En una sede distinta de la principal, el encabezado dice el nombre de la sede (p. ej. "Wonka's Heladería")
+  const sedeTitle = useStore(s => (s.branches.length > 1 && s.branchId !== 1 && s.branches.find(b => b.id === s.branchId)?.name) || s.businessName);
   void hiddenViews; // re-render del menú al cambiar las secciones visibles
   // Modo realmente pintado (incluye la vista previa de Configuración → Marca antes de guardar)
   const [isDark, setIsDark] = useState(() => typeof document !== 'undefined' && document.documentElement.classList.contains('dark'));
@@ -243,7 +245,7 @@ export const AppLayout = () => {
           )}
           {/* En escritorio el encabezado muestra el nombre del negocio; el título de cada sección lo pone la propia página */}
           <div className="flex-1 hidden md:flex items-center min-w-0">
-            <span className="font-serif font-bold text-lg text-brand-primary truncate" data-testid="header-business-name">{businessName}</span>
+            <span className="font-serif font-bold text-lg text-brand-primary truncate" data-testid="header-business-name">{sedeTitle}</span>
           </div>
         <BranchSwitcher />
         {/* Modo claro / oscuro (preferencia de este dispositivo) */}

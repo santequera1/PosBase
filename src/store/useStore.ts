@@ -214,7 +214,7 @@ export interface Driver {
   available: boolean;
 }
 
-export interface Branch { id: number; name: string; address: string; phone: string; invoicePrefix: string; color: string; active: boolean; receiptLogo?: RasterLogo | null }
+export interface Branch { id: number; name: string; address: string; phone: string; invoicePrefix: string; color: string; active: boolean; receiptLogo?: RasterLogo | null; /** Tiene logo, colores o letras propios (si no, usa la marca general) */ hasBrand?: boolean }
 
 export interface Branding {
   logoUrl: string;
