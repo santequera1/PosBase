@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { api, type PurchaseDoc, type SupplierInvoice } from '@/lib/api';
 import { InvoiceUpload } from '@/components/common/InvoiceUpload';
 import { useStore } from '@/store/useStore';
+import { useSedeMenu } from '@/lib/sedeMenu';
 import { formatPrice, getColombiaTodayStr } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { canDo } from '@/lib/permissions';
@@ -582,8 +583,11 @@ export const StockTab = () => {
 /* ======================================================================
  * Recetas y costos: costo, ganancia y margen de cada producto; editor de receta
  * ====================================================================== */
-export const RecipesTab = () => {
-  const [rows, setRows] = useState<any[]>([]);
+export const RecipesTab = ({ showAll = false }: { showAll?: boolean }) => {
+  const [allRows, setRows] = useState<any[]>([]);
+  // En otra sede (la heladería) solo sus productos
+  const sede = useSedeMenu(showAll);
+  const rows = useMemo(() => { if (!sede.filtered) return allRows; const ids = new Set(sede.products.map(p => p.id)); return allRows.filter(r => ids.has(r.id)); }, [allRows, sede]);
   const [q, setQ] = useState('');
   const [cat, setCat] = useState('');
   const [only, setOnly] = useState<'all' | 'with' | 'without'>('all');

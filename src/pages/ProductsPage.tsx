@@ -6,6 +6,7 @@ import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Search, Plus, Grid3X3, List, X, Trash2, Edit3, Image as ImageIcon, Pencil } from 'lucide-react';
 import { useStore } from '@/store/useStore';
+import { useSedeMenu } from '@/lib/sedeMenu';
 import { formatPrice } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { canDo } from '@/lib/permissions';
@@ -27,9 +28,11 @@ const StockBadge = ({ p, onAdjust }: { p: any; onAdjust?: () => void }) => {
   );
 };
 
-const ProductsPage = () => {
+const ProductsPage = ({ showAll = false }: { showAll?: boolean }) => {
   const navigate = useNavigate();
-  const { categories, products, toggleProductAvailability, addProduct, updateProduct, deleteProduct, addCategory, updateCategory, deleteCategory, user } = useStore();
+  // En otra sede (la heladería) solo sus categorías y productos
+  const { categories, products } = useSedeMenu(showAll);
+  const { toggleProductAvailability, addProduct, updateProduct, deleteProduct, addCategory, updateCategory, deleteCategory, user } = useStore();
   const isAdmin = user?.role === 'admin';
   const [showCatForm, setShowCatForm] = useState(false);
   const [editingCatId, setEditingCatId] = useState<number | null>(null);

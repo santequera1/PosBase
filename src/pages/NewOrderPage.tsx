@@ -1,6 +1,7 @@
 import { useState, useMemo, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Search, Minus, Plus, X, ShoppingCart, Check, Upload, Truck } from 'lucide-react';
+import { useSedeMenu } from '@/lib/sedeMenu';
 import { useStore, type OrderType, type OrderItem, type PaymentMethod, type Driver } from '@/store/useStore';
 import { formatPrice } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -22,7 +23,8 @@ const getDriverDisplayName = (d: Driver) => {
 const NewOrderPage = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const { categories, products, customers, addOrder, findCustomerByPhone, addCustomer, tableCount, drivers, assignDriver, uploadReceipt } = useStore();
+  const { categories, products } = useSedeMenu();
+  const { customers, addOrder, findCustomerByPhone, addCustomer, tableCount, drivers, assignDriver, uploadReceipt } = useStore();
 
   // Read URL params for table pre-selection
   const urlTable = searchParams.get('table');

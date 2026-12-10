@@ -34,7 +34,7 @@ export const BranchesPanel = () => {
           <h3 className="font-bold text-sm text-brand-dark flex items-center gap-1.5"><Building2 size={15} /> Sedes del negocio</h3>
           <button onClick={() => setEdit({ name: '', address: '', phone: '', active: true })} className="px-3 py-1.5 rounded-lg gradient-primary text-primary-foreground text-xs font-semibold flex items-center gap-1.5" data-branch-new><Plus size={13} /> Nueva sede</button>
         </div>
-        <p className="text-[11px] text-muted-foreground flex gap-1"><Info size={12} className="shrink-0 mt-0.5" /> Cada sede tiene su propia caja (arqueos), salones y mesas, pedidos, cocina e impresoras. El menú es compartido: desde el restaurante se pueden vender productos de la heladería en la misma cuenta y al revés. Arriba, junto a tu nombre, está el selector para cambiar de sede. Una sede inactiva queda «en preparación»: solo el administrador entra a montarla (mesas, caja, impresora, usuarios) y el resto del personal no la ve hasta que la actives.</p>
+        <p className="text-[11px] text-muted-foreground flex gap-1"><Info size={12} className="shrink-0 mt-0.5" /> Cada sede tiene su propia caja (arqueos), salones y mesas, pedidos, cocina e impresoras. El menú es compartido: la sede principal ve todo (desde el restaurante se venden también los helados, y su comanda sale en la heladería), y las otras sedes ven solo sus categorías. Arriba, junto a tu nombre, está el selector para cambiar de sede. Una sede inactiva queda «en preparación»: solo el administrador entra a montarla (mesas, caja, impresora, usuarios) y el resto del personal no la ve hasta que la actives.</p>
         <ul className="divide-y divide-border border border-border rounded-lg">
           {data.branches.map((b: any) => (
             <li key={b.id} className={cn('flex items-center gap-3 px-3 py-2.5', !b.active && 'opacity-50')} data-branch-row={b.name}>
@@ -53,7 +53,7 @@ export const BranchesPanel = () => {
       {active.length > 1 && (
         <section className="bg-card rounded-xl border border-border p-4 shadow-card space-y-3" data-category-branches>
           <h3 className="font-bold text-sm text-brand-dark">Sede de origen de cada categoría</h3>
-          <p className="text-[11px] text-muted-foreground">Sirve para ordenar el catálogo y para saber cuánto vende cada sede de sus propios productos. No limita la venta: cualquier sede puede vender cualquier producto.</p>
+          <p className="text-[11px] text-muted-foreground">Las categorías de otra sede (la heladería) son las únicas que se ven al vender y en Menú estando en esa sede; la sede principal ve todas. La comanda de cada producto sale en la cocina e impresora de la sede de su categoría, y los informes muestran cuánto vende cada sede. Una categoría que se crea estando en otra sede queda asignada a ella.</p>
           <div className="grid sm:grid-cols-2 gap-2">
             {data.categories.map((c: any) => (
               <div key={c.id} className="flex items-center gap-2 text-xs">

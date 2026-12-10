@@ -29,6 +29,7 @@ import {
   Pencil,
   RotateCcw,
 } from 'lucide-react';
+import { useSedeMenu } from '@/lib/sedeMenu';
 import { useStore, type OrderItem, type PaymentMethod, type Product, type PaymentSplit } from '@/store/useStore';
 import { formatPrice } from '@/lib/format';
 import { cn } from '@/lib/utils';
@@ -93,14 +94,16 @@ const STORAGE_TABS_KEY = 'pos_held_tabs_v1';
 
 export const POSPage: React.FC = () => {
   const {
-    products,
-    categories,
+    products: allProducts,
+    categories: allCategories,
     customers,
     addOrder,
     currentShift,
     toggleProductAvailability,
     initialize,
   } = useStore();
+  // En otra sede (la heladería) se venden solo sus productos
+  const { products, categories } = useSedeMenu();
 
   // Tabs / Precuentas State
   const [tabs, setTabs] = useState<TabOrder[]>(() => {
@@ -142,10 +145,10 @@ export const POSPage: React.FC = () => {
 
   // Auto-fetch if catalog is empty
   useEffect(() => {
-    if (products.length === 0 || categories.length === 0) {
+    if (allProducts.length === 0 || allCategories.length === 0) {
       initialize();
     }
-  }, [products.length, categories.length, initialize]);
+  }, [allProducts.length, allCategories.length, initialize]);
 
   const handleRefreshCatalog = async () => {
     setIsRefreshingCatalog(true);

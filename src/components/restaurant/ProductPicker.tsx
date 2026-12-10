@@ -1,13 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CategoryIcon } from '@/components/common/CategoryIcon';
 import { Search, Plus, X } from 'lucide-react';
+import { useSedeMenu } from '@/lib/sedeMenu';
 import { useStore, type OrderItem, type Product } from '@/store/useStore';
 import { formatPrice } from '@/lib/format';
 import { cn } from '@/lib/utils';
 
 /** Catálogo compacto para armar una cuenta (mesa, para llevar, domicilio): categorías, búsqueda, tamaños. */
 export const ProductPicker = ({ onAdd }: { onAdd: (item: OrderItem) => void }) => {
-  const { categories, products } = useStore();
+  // En otra sede (la heladería) solo sus productos; en el restaurante, todo (también los helados)
+  const { categories, products } = useSedeMenu();
   const [search, setSearch] = useState('');
   const readCat = () => { try { const v = Number(localStorage.getItem('picker-category')); return v || null; } catch { return null; } };
   const [category, setCategoryState] = useState<number | null>(readCat);

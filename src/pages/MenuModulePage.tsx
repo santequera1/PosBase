@@ -5,6 +5,7 @@ import { IngredientsTab, RecipesTab, StockTab, ProfitTab } from '@/components/in
 import { useStore } from '@/store/useStore';
 import { can } from '@/lib/permissions';
 import { cn } from '@/lib/utils';
+import { useSedeMenu } from '@/lib/sedeMenu';
 
 /** Menú al estilo de Fudo: productos, ingredientes, recetas y costos, inventario y rentabilidad. */
 const MenuModulePage = () => {
@@ -19,6 +20,10 @@ const MenuModulePage = () => {
     ...(can(user, 'reports') ? [{ id: 'rentabilidad', label: 'Rentabilidad', icon: TrendingUp }] : []),
   ];
   const tab = tabs.some(t => t.id === params.get('tab')) ? (params.get('tab') as string) : 'productos';
+  // En otra sede (la heladería) se ven solo sus productos; "Ver todo el menú" muestra también los de las demás
+  const showAll = params.get('todo') === '1';
+  const sede = useSedeMenu(showAll);
+  const setShowAll = (v: boolean) => setParams(p => { if (v) p.set('todo', '1'); else p.delete('todo'); return p; }, { replace: true });
   return (
     <div className="space-y-3">
       <div className="bg-brand-surface text-brand-on-dark rounded-xl flex overflow-x-auto no-scrollbar" data-menu-tabs>
@@ -29,9 +34,15 @@ const MenuModulePage = () => {
           </button>
         ))}
       </div>
-      {tab === 'productos' && <ProductsPage />}
+      {sede.canFilter && (tab === 'productos' || tab === 'recetas') && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs" data-sede-menu>
+          <span className="text-muted-foreground">{showAll ? <>Estás viendo <b className="text-brand-dark">todo el menú</b> (todas las sedes).</> : <>Estás viendo solo el menú de <b className="text-brand-dark">{sede.sedeName}</b>. Las categorías que crees aquí quedan en esta sede.</>}</span>
+          <button type="button" onClick={() => setShowAll(!showAll)} className="px-3 py-1 rounded-lg border border-border font-semibold text-brand-dark hover:bg-muted/30" data-sede-menu-toggle>{showAll ? `Ver solo ${sede.sedeName}` : 'Ver todo el menú'}</button>
+        </div>
+      )}
+      {tab === 'productos' && <ProductsPage showAll={showAll} />}
       {tab === 'ingredientes' && <IngredientsTab />}
-      {tab === 'recetas' && <RecipesTab />}
+      {tab === 'recetas' && <RecipesTab showAll={showAll} />}
       {tab === 'inventario' && <StockTab />}
       {tab === 'rentabilidad' && <ProfitTab />}
     </div>

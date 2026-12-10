@@ -749,7 +749,8 @@ export const useStore = create<AppState>((set, get) => ({
 
   addCategory: (category) => {
     api.addCategory(category).then(created => {
-      set(s => ({ categories: [...s.categories, created] }));
+      // Creada estando en otra sede (la heladería), queda como de esa sede
+      set(s => ({ categories: [...s.categories, created], categoryBranch: { ...s.categoryBranch, [created.id]: created.branch_id ?? created.branchId ?? null } }));
     }).catch(console.error);
   },
 

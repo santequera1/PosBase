@@ -18,8 +18,12 @@ router.post('/', requirePerm('edit_menu'), (req, res) => {
   const emoji = String(req.body.emoji || '').trim() || (image ? '' : '🍽️');
   if (!name || !String(name).trim()) return res.status(400).json({ error: 'Escribe el nombre de la categoría' });
   const col = color || '#6B7280';
-  const result = getDb().prepare('INSERT INTO categories (name, emoji, color, image) VALUES (?, ?, ?, ?)').run(String(name).trim(), emoji, col, image);
-  res.status(201).json({ id: result.lastInsertRowid, name: String(name).trim(), emoji, color: col, image });
+  // Creada estando en una sede distinta de la principal (la heladería), queda como categoría de esa sede
+  const db = getDb();
+  let branchId = null;
+  try { const id = Number(req.branchId || 0); if (id && id !== 1 && db.prepare('SELECT COUNT(*) AS c FROM branches').get().c > 1) branchId = id; } catch { /* sin sedes */ }
+  const result = db.prepare('INSERT INTO categories (name, emoji, color, image, branch_id) VALUES (?, ?, ?, ?, ?)').run(String(name).trim(), emoji, col, image, branchId);
+  res.status(201).json({ id: result.lastInsertRowid, name: String(name).trim(), emoji, color: col, image, branch_id: branchId, branchId });
 });
 
 router.put('/:id', requirePerm('edit_menu'), (req, res) => {
