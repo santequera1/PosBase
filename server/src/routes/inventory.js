@@ -30,6 +30,11 @@ function ingredientPayload(b, cur = {}) {
 }
 
 /* ---------------- Ingredientes ---------------- */
+// Creado estando en una sede distinta de la principal (la heladería): queda como ingrediente de esa sede
+function sedeOf(db, req) {
+  try { const id = Number(req.branchId || 0); return id && id !== 1 && db.prepare('SELECT COUNT(*) AS c FROM branches').get().c > 1 ? id : null; } catch { return null; }
+}
+
 router.get('/ingredients', READ, (req, res) => {
   const db = getDb();
   const all = req.query.all === '1';
@@ -52,8 +57,8 @@ router.post('/ingredients', EDIT, (req, res) => {
   const p = ingredientPayload(req.body || {});
   if (p.name.length < 2) return res.status(400).json({ error: 'Ponle un nombre al ingrediente' });
   if (db.prepare('SELECT id FROM ingredients WHERE LOWER(name) = LOWER(?) AND active = 1').get(p.name)) return res.status(409).json({ error: 'Ya existe un ingrediente con ese nombre' });
-  const info = db.prepare('INSERT INTO ingredients (name, category, unit, cost, waste_pct, min_stock, track_stock, supplier_id, notes, active) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)')
-    .run(p.name, p.category, p.unit, p.cost, p.wastePct, p.minStock, p.trackStock ? 1 : 0, p.supplierId, p.notes);
+  const info = db.prepare('INSERT INTO ingredients (name, category, unit, cost, waste_pct, min_stock, track_stock, supplier_id, notes, active, branch_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)')
+    .run(p.name, p.category, p.unit, p.cost, p.wastePct, p.minStock, p.trackStock ? 1 : 0, p.supplierId, p.notes, sedeOf(db, req));
   const id = Number(info.lastInsertRowid);
   const initial = num(req.body.stock, 0);
   if (initial > 0) INV.move(db, id, initial, 'inicial', { unitCost: p.cost, totalCost: Math.round(initial * p.cost), user: req.user?.name });
@@ -120,7 +125,7 @@ router.post('/ingredients/import', EDIT, (req, res) => {
         db.prepare('UPDATE ingredients SET category = ?, unit = ?, cost = ?, waste_pct = ?, track_stock = ?, active = 1 WHERE id = ?').run(p.category, p.unit, p.cost, p.wastePct, p.trackStock ? 1 : 0, cur.id);
         INV.syncCostsForIngredient(db, cur.id); result.updated++;
       } else {
-        const id = Number(db.prepare('INSERT INTO ingredients (name, category, unit, cost, waste_pct, min_stock, track_stock) VALUES (?, ?, ?, ?, ?, ?, ?)').run(p.name, p.category, p.unit, p.cost, p.wastePct, p.minStock, p.trackStock ? 1 : 0).lastInsertRowid);
+        const id = Number(db.prepare('INSERT INTO ingredients (name, category, unit, cost, waste_pct, min_stock, track_stock, branch_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(p.name, p.category, p.unit, p.cost, p.wastePct, p.minStock, p.trackStock ? 1 : 0, sedeOf(db, req)).lastInsertRowid);
         if (stock > 0) INV.move(db, id, stock, 'inicial', { unitCost: p.cost, notes: 'Importado', user: req.user?.name });
         result.created++;
       }

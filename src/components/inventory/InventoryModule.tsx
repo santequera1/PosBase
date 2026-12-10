@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { api, type PurchaseDoc, type SupplierInvoice } from '@/lib/api';
 import { InvoiceUpload } from '@/components/common/InvoiceUpload';
 import { useStore } from '@/store/useStore';
-import { useSedeMenu } from '@/lib/sedeMenu';
+import { useSedeMenu, useSedeIngredients } from '@/lib/sedeMenu';
 import { formatPrice, getColombiaTodayStr } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { canDo } from '@/lib/permissions';
@@ -38,10 +38,12 @@ const KIND_LABEL: Record<string, string> = { compra: 'Compra', venta: 'Venta', d
 /* ======================================================================
  * Ingredientes (como Fudo: categorías a la izquierda, lista, detalle con receta asociada)
  * ====================================================================== */
-export const IngredientsTab = () => {
+export const IngredientsTab = ({ showAll = false }: { showAll?: boolean }) => {
   const user = useStore(s => s.user);
   const canEdit = canDo(user, 'edit_menu');
-  const [list, setList] = useState<any[]>([]);
+  const [allList, setList] = useState<any[]>([]);
+  // En otra sede (la heladería) solo sus ingredientes
+  const { list } = useSedeIngredients(allList, showAll);
   const [cat, setCat] = useState<string | null>(null);
   const [q, setQ] = useState('');
   const [edit, setEdit] = useState<any | null>(null);
@@ -514,11 +516,14 @@ const AdjustModal = ({ ingredient, kind, onClose, onSaved }: { ingredient: any; 
 };
 
 /** Inventario: stock actual, alertas, compras, conteo y movimientos. */
-export const StockTab = () => {
+export const StockTab = ({ showAll = false }: { showAll?: boolean }) => {
   const user = useStore(s => s.user);
   const canEdit = canDo(user, 'edit_menu');
-  const [ings, setIngs] = useState<any[]>([]);
-  const [mov, setMov] = useState<any[]>([]);
+  const [allIngs, setIngs] = useState<any[]>([]);
+  const [allMov, setMov] = useState<any[]>([]);
+  // En otra sede (la heladería) solo sus ingredientes y sus movimientos
+  const { list: ings, ids: sedeIds } = useSedeIngredients(allIngs, showAll);
+  const mov = useMemo(() => (sedeIds ? allMov.filter(m => sedeIds.has(m.ingredientId)) : allMov), [allMov, sedeIds]);
   const [kind, setKind] = useState('');
   const [purchase, setPurchase] = useState(false);
   const [counting, setCounting] = useState(false);

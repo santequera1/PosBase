@@ -21,3 +21,19 @@ export function useSedeMenu(showAll = false) {
     return { categories: own, products: products.filter(p => ids.has(p.categoryId)), sedeName: sede.name, canFilter: true, filtered: true };
   }, [categories, products, branches, branchId, categoryBranch, showAll]);
 }
+
+/**
+ * Ingredientes de la sede activa: en otra sede (la heladería) solo los asignados a ella; en la principal, todos.
+ * Si la sede aún no tiene ingredientes propios se ven todos. El stock es uno solo por ingrediente.
+ */
+export function useSedeIngredients<T extends { id: number; branchId?: number | null }>(list: T[], showAll = false) {
+  const branches = useStore(s => s.branches);
+  const branchId = useStore(s => s.branchId);
+  return useMemo(() => {
+    const other = branches.length > 1 && branchId !== 1;
+    if (!other || showAll) return { list, filtered: false, ids: null as Set<number> | null };
+    const own = list.filter(i => i.branchId === branchId);
+    if (own.length === 0) return { list, filtered: false, ids: null as Set<number> | null };
+    return { list: own, filtered: true, ids: new Set(own.map(i => i.id)) };
+  }, [list, branches, branchId, showAll]);
+}

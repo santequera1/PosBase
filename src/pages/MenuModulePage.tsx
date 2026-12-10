@@ -34,16 +34,16 @@ const MenuModulePage = () => {
           </button>
         ))}
       </div>
-      {sede.canFilter && (tab === 'productos' || tab === 'recetas') && (
+      {sede.canFilter && tab !== 'rentabilidad' && (
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-3 py-2 text-xs" data-sede-menu>
-          <span className="text-muted-foreground">{showAll ? <>Estás viendo <b className="text-brand-dark">todo el menú</b> (todas las sedes).</> : <>Estás viendo solo el menú de <b className="text-brand-dark">{sede.sedeName}</b>. Las categorías que crees aquí quedan en esta sede.</>}</span>
-          <button type="button" onClick={() => setShowAll(!showAll)} className="px-3 py-1 rounded-lg border border-border font-semibold text-brand-dark hover:bg-muted/30" data-sede-menu-toggle>{showAll ? `Ver solo ${sede.sedeName}` : 'Ver todo el menú'}</button>
+          <span className="text-muted-foreground">{showAll ? <>Estás viendo <b className="text-brand-dark">todo</b> (todas las sedes).</> : <>Estás viendo solo lo de <b className="text-brand-dark">{sede.sedeName}</b>. Las categorías e ingredientes que crees aquí quedan en esta sede.</>}</span>
+          <button type="button" onClick={() => setShowAll(!showAll)} className="px-3 py-1 rounded-lg border border-border font-semibold text-brand-dark hover:bg-muted/30" data-sede-menu-toggle>{showAll ? `Ver solo ${sede.sedeName}` : 'Ver todo'}</button>
         </div>
       )}
       {tab === 'productos' && <ProductsPage showAll={showAll} />}
-      {tab === 'ingredientes' && <IngredientsTab />}
+      {tab === 'ingredientes' && <IngredientsTab showAll={showAll} />}
       {tab === 'recetas' && <RecipesTab showAll={showAll} />}
-      {tab === 'inventario' && <StockTab />}
+      {tab === 'inventario' && <StockTab showAll={showAll} />}
       {tab === 'rentabilidad' && <ProfitTab />}
     </div>
   );

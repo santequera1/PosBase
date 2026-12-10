@@ -70,13 +70,15 @@ function initInventory(db) {
   if (!db.prepare('PRAGMA table_info(order_items)').all().some(c => c.name === 'unit_cost')) db.exec('ALTER TABLE order_items ADD COLUMN unit_cost REAL');
   // Lo que rinde una tanda de la preparación (en la unidad del ingrediente); vacío = no es preparación
   if (!db.prepare('PRAGMA table_info(ingredients)').all().some(c => c.name === 'batch_yield')) db.exec('ALTER TABLE ingredients ADD COLUMN batch_yield REAL');
+  // Sede del ingrediente (vacío = del negocio): en otra sede (la heladería) Ingredientes e Inventario muestran solo los suyos
+  if (!db.prepare('PRAGMA table_info(ingredients)').all().some(c => c.name === 'branch_id')) db.exec('ALTER TABLE ingredients ADD COLUMN branch_id INTEGER');
 }
 
 const round2 = n => Math.round(n * 1000) / 1000;
 const today = db => db.prepare("SELECT date('now', '-5 hours') AS d").get().d;
 
 const ING_SELECT = `SELECT i.id, i.name, i.category, i.unit, i.cost, i.waste_pct AS wastePct, i.stock, i.min_stock AS minStock, i.track_stock AS trackStock,
-  i.supplier_id AS supplierId, s.name AS supplierName, i.notes, i.active, i.created_at AS createdAt, i.batch_yield AS batchYield,
+  i.supplier_id AS supplierId, s.name AS supplierName, i.notes, i.active, i.created_at AS createdAt, i.batch_yield AS batchYield, i.branch_id AS branchId,
   (SELECT COUNT(*) FROM recipe_items r WHERE r.ingredient_id = i.id) AS usedIn,
   (SELECT COUNT(*) FROM ingredient_components c WHERE c.component_id = i.id) AS usedInPreps
   FROM ingredients i LEFT JOIN suppliers s ON s.id = i.supplier_id`;
