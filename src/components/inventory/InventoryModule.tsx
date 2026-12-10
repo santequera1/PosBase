@@ -17,6 +17,7 @@ export const UNITS: Array<[string, string]> = [['unid', 'unid.'], ['kg', 'kg'], 
 const unitLabel = (u: string) => (UNITS.find(x => x[0] === u) || [u, u])[1];
 /** Cantidad legible: hasta 3 decimales, con coma. */
 export const fmtQty = (q: number) => (Math.round((q || 0) * 1000) / 1000).toLocaleString('es-CO', { maximumFractionDigits: 3 });
+const NEW_CAT = '__nueva__';
 const pct = (n: number) => `${(Math.round((n || 0) * 10) / 10).toLocaleString('es-CO')} %`;
 /* Unidades de receta: la cantidad se escribe en la unidad cómoda (20 g, 30 ml) y se guarda en la unidad del ingrediente (kg, litro). */
 const UNIT_FAMILY: Record<string, { fam: string; f: number }> = { g: { fam: 'masa', f: 1 }, kg: { fam: 'masa', f: 1000 }, lb: { fam: 'masa', f: 453.592 }, oz: { fam: 'masa', f: 28.3495 }, ml: { fam: 'vol', f: 1 }, l: { fam: 'vol', f: 1000 }, unid: { fam: 'unid', f: 1 } };
@@ -95,8 +96,12 @@ const IngredientForm = ({ ingredient, categories, prep = false, onClose, onSaved
   const [suppliers, setSuppliers] = useState<any[]>([]);
   // Preparación: su costo sale de la receta y no lleva stock propio (se descuentan sus ingredientes)
   const isPrep = prep || Boolean(ingredient?.isPrep);
-  const [f, setF] = useState<any>(ingredient ? { ...ingredient, cost: String(ingredient.cost), wastePct: String(ingredient.wastePct || ''), minStock: String(ingredient.minStock || '') } : { name: '', category: categories[0] || '', unit: prep ? 'kg' : 'unid', cost: '', wastePct: '', stock: '', minStock: '', trackStock: !prep, supplierId: 0 });
+  const [f, setF] = useState<any>(ingredient ? { ...ingredient, cost: String(ingredient.cost), wastePct: String(ingredient.wastePct || ''), minStock: String(ingredient.minStock || '') } : { name: '', category: '', unit: prep ? 'kg' : 'unid', cost: '', wastePct: '', stock: '', minStock: '', trackStock: !prep, supplierId: 0 });
   const set = (p: any) => setF((x: any) => ({ ...x, ...p }));
+  // Categoría: lista desplegable con las que ya existen (antes era un campo de texto que venía lleno con la primera
+  // y solo sugería esa) y la opción de crear una nueva
+  const cats = useMemo(() => [...new Set(categories.filter(Boolean))].sort((a, b) => a.localeCompare(b, 'es')), [categories]);
+  const [newCat, setNewCat] = useState(() => cats.length === 0 || Boolean(ingredient?.category && !cats.includes(ingredient.category)));
   useEffect(() => { api.getSuppliers().then(setSuppliers).catch(() => {}); }, []);
   const save = async () => {
     try {
@@ -110,7 +115,16 @@ const IngredientForm = ({ ingredient, categories, prep = false, onClose, onSaved
       {prep && !ingredient && <p className="text-xs text-muted-foreground -mt-1">Algo que se hace en la cocina con una receta por tanda (masas, bases, cremas, salsas). Después de guardarla escribes su receta y cuánto rinde; su costo sale solo y, al vender, se descuentan sus ingredientes.</p>}
       <div className="grid grid-cols-2 gap-3">
         <div className="col-span-2"><label className={LABEL}>Nombre *</label><input value={f.name} onChange={e => set({ name: e.target.value })} placeholder={isPrep ? 'Ej. Masa de churros' : 'Ej. Pan brioche grande'} className={INPUT} data-ing-name /></div>
-        <div><label className={LABEL}>Categoría *</label><input list="ing-cats" value={f.category} onChange={e => set({ category: e.target.value })} placeholder="Ej. Hamburguesas" className={INPUT} data-ing-category /><datalist id="ing-cats">{categories.map(c => <option key={c} value={c} />)}</datalist></div>
+        <div>
+          <label className={LABEL}>Categoría *</label>
+          {newCat
+            ? <div className="flex gap-1"><input autoFocus value={f.category} onChange={e => set({ category: e.target.value })} placeholder="Nueva categoría (ej. Frutas)" className={INPUT} data-ing-category />{cats.length > 0 && <button type="button" onClick={() => { setNewCat(false); set({ category: '' }); }} className="px-2 text-xs text-muted-foreground hover:text-brand-dark" title="Escoger una categoría que ya existe" data-ing-category-list><X size={14} /></button>}</div>
+            : <NiceSelect value={f.category} onChange={e => { if (e.target.value === NEW_CAT) { setNewCat(true); set({ category: '' }); } else set({ category: e.target.value }); }} className={INPUT} data-ing-category-select>
+                <option value="">Escoge una categoría</option>
+                {cats.map(c => <option key={c} value={c}>{c}</option>)}
+                <option value={NEW_CAT}>+ Crear categoría nueva</option>
+              </NiceSelect>}
+        </div>
         <div><label className={LABEL}>Unidad *</label><NiceSelect value={f.unit} onChange={e => set({ unit: e.target.value })} className={INPUT}>{UNITS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</NiceSelect></div>
         {isPrep
           ? <div><label className={LABEL}>Costo por {unitLabel(f.unit)}</label><p className="text-xs text-muted-foreground pt-2">Sale de su receta</p></div>
