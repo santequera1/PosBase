@@ -143,6 +143,7 @@ const IngredientForm = ({ ingredient, categories, prep = false, onClose, onSaved
       </div>
       {!isPrep && Number(f.wastePct) > 0 && Number(f.cost) > 0 && <p className="text-[11px] text-muted-foreground">Con {f.wastePct} % de merma, el costo real por {unitLabel(f.unit)} es {formatPrice(Math.round(Number(f.cost) * (1 + Number(f.wastePct) / 100)))}.</p>}
       <button onClick={save} disabled={!f.name.trim() || !String(f.category).trim()} className="w-full py-2.5 rounded-xl gradient-primary text-primary-foreground text-sm font-bold disabled:opacity-40" data-ing-save>Guardar</button>
+      {(!f.name.trim() || !String(f.category).trim()) && <p className="text-[11px] text-center text-muted-foreground -mt-1" data-ing-missing>Para guardar falta {!f.name.trim() ? 'el nombre' : 'escoger la categoría (o crear una nueva al final de la lista)'}.</p>}
     </Modal>
   );
 };
@@ -408,6 +409,11 @@ export const PurchaseModal = ({ preset, onClose, onSaved }: { preset?: any; onCl
   const outside = invoice ? lines.filter(l => l.src && !(l.ingredientId && Number(l.quantity) > 0)) : [];
   const newSupplier = invoice && !invoice.supplier.id && invoice.supplier.name ? invoice.supplier : null;
   const save = async () => {
+    // Una compra fuera de lo normal (p. ej. escribir el stock negativo como cantidad) pide confirmación: cada compra crea un gasto
+    const estimated = valid.reduce((a, l) => a + (Number(l.totalCost) || (Number(l.quantity) || 0) * (Number(ings.find(i => i.id === Number(l.ingredientId))?.cost) || 0)), 0);
+    if (estimated > 10_000_000 && !confirm(`Esta compra suma ${formatPrice(Math.round(estimated))}. ¿Es correcto?
+
+Revisa las cantidades: si solo quieres corregir el stock, usa "Ajustar" en el ingrediente (no crea un gasto).`)) return;
     setBusy(true);
     try {
       // Proveedor de la factura electrónica que aún no está creado

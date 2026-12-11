@@ -195,8 +195,10 @@ router.post('/purchases', EDIT, (req, res) => {
   const out = [];
   const tx = db.transaction(() => {
     for (const l of lines) {
-      const ing = db.prepare('SELECT id, name, cost FROM ingredients WHERE id = ?').get(l.ingredientId);
+      const ing = db.prepare('SELECT id, name, cost, track_stock, batch_yield FROM ingredients WHERE id = ?').get(l.ingredientId);
       if (!ing) continue;
+      // Comprar un ingrediente sin control de stock lo enciende (si no, la compra no se reflejaba en el stock)
+      if (!ing.track_stock && !(ing.batch_yield > 0)) db.prepare('UPDATE ingredients SET track_stock = 1 WHERE id = ?').run(ing.id);
       const unitCost = l.unitCost !== null ? l.unitCost : l.totalCost !== null ? l.totalCost / l.quantity : ing.cost;
       const total = l.totalCost !== null ? l.totalCost : Math.round(unitCost * l.quantity);
       const after = INV.move(db, ing.id, l.quantity, 'compra', { unitCost: Math.round(unitCost * 100) / 100, totalCost: Math.round(total), supplierId, notes: String(b.notes || '').slice(0, 160), user: req.user?.name, date, docId });
