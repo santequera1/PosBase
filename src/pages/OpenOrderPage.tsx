@@ -100,11 +100,17 @@ const OpenOrderPage = () => {
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftRef = useRef<OrderItem[]>([]);
   const lastBatch = useRef<{ batch: number; items: OrderItem[] } | null>(null);
+  // Última comanda que conoce esta pantalla: si otro equipo confirma el pedido, lo "sin enviar" de aquí ya salió en esa comanda
+  const knownBatch = useRef(0);
+  // Mientras esta pantalla envía su propia comanda, el aviso del socket no es "de otro equipo"
+  const sendingHere = useRef(false);
+  const maxBatch = (items: OrderItem[]) => items.reduce((m, i) => Math.max(m, Number(i.batch) || 0), 0);
 
   const load = useCallback(async () => {
     try {
       const o = await api.getOrder(orderId);
       setOrder(o);
+      knownBatch.current = maxBatch(o.items);
       const unsent = o.items.filter((i: OrderItem) => !i.batch);
       setDraft(unsent); draftRef.current = unsent;
     } catch (e: any) { setError(e.message); }
@@ -122,6 +128,17 @@ const OpenOrderPage = () => {
   const live = orders.find(o => o.id === orderId);
   useEffect(() => {
     if (!live || !order) return;
+    // Otro equipo envió una comanda de esta cuenta: lo pendiente de aquí ya no vale (salió en esa comanda); se toma lo del servidor
+    if (!sendingHere.current && maxBatch(live.items) > knownBatch.current) {
+      knownBatch.current = maxBatch(live.items);
+      if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = null; }
+      const unsent = live.items.filter(i => !i.batch);
+      const hadDraft = draftRef.current.length > 0;
+      setDraft(unsent); draftRef.current = unsent;
+      setOrder(live);
+      if (hadDraft) toast.info('Este pedido se confirmó a cocina desde otro equipo: la cuenta se actualizó.', { duration: 6000 });
+      return;
+    }
     if (live.status !== order.status || live.items.filter(i => i.batch).length !== order.items.filter(i => i.batch).length || live.paymentStatus !== order.paymentStatus) {
       setOrder(prev => (prev ? { ...live, items: [...live.items.filter(i => i.batch), ...draftRef.current] } : live));
     }
@@ -131,8 +148,8 @@ const OpenOrderPage = () => {
     setDraft(items); draftRef.current = items;
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(async () => {
-      try { const o = await api.setOrderItems(orderId, items); setOrder(prev => (prev ? { ...o, items: [...o.items.filter((i: OrderItem) => i.batch), ...draftRef.current] } : o)); }
-      catch (e: any) { toast.error(e.message); }
+      try { const o = await api.setOrderItems(orderId, items, knownBatch.current); setOrder(prev => (prev ? { ...o, items: [...o.items.filter((i: OrderItem) => i.batch), ...draftRef.current] } : o)); }
+      catch (e: any) { toast.error(e.message); if (/otro equipo/.test(e.message)) load(); }
     }, 350);
   };
   // Cuentas separadas desde el principio: a quién va lo que se agrega (0 = para la mesa / sin separar)
@@ -177,13 +194,20 @@ const OpenOrderPage = () => {
   };
   const cycleSeat = (idx: number) => persist(draftRef.current.map((i, k) => (k === idx ? { ...i, seat: ((i.seat || 0) + 1) > seatCount ? null : (i.seat || 0) + 1 } : i)));
 
-  const flush = async () => { if (saveTimer.current) { clearTimeout(saveTimer.current); saveTimer.current = null; await api.setOrderItems(orderId, draftRef.current); } };
+  const flush = async () => {
+    if (!saveTimer.current) return;
+    clearTimeout(saveTimer.current); saveTimer.current = null;
+    try { await api.setOrderItems(orderId, draftRef.current, knownBatch.current); }
+    catch (e: any) { if (/otro equipo/.test(e.message)) { await load(); throw e; } throw e; }
+  };
   const send = async () => {
     if (!order) return;
     setBusy(true);
     try {
       await flush();
-      const r = await api.sendToKitchen(orderId);
+      sendingHere.current = true;
+      const r = await api.sendToKitchen(orderId).finally(() => { sendingHere.current = false; });
+      knownBatch.current = maxBatch(r.order.items);
       setOrder(r.order); setDraft([]); draftRef.current = [];
       if (r.batch) {
         lastBatch.current = { batch: r.batch, items: r.items };
@@ -210,7 +234,7 @@ const OpenOrderPage = () => {
     setBusy(true);
     try {
       await flush();
-      if (draftRef.current.length) { const r = await api.sendToKitchen(orderId); setDraft([]); draftRef.current = []; setOrder(r.order); }
+      if (draftRef.current.length) { sendingHere.current = true; const r = await api.sendToKitchen(orderId).finally(() => { sendingHere.current = false; }); knownBatch.current = maxBatch(r.order.items); setDraft([]); draftRef.current = []; setOrder(r.order); }
       const o = order.type === 'dine-in' ? await api.setRestaurantStatus(orderId, 'billing') : await api.getOrder(orderId);
       setOrder(o);
       await printPreBill(o, suggestedTipPct(o));

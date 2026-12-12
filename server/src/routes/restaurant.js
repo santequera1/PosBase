@@ -325,6 +325,12 @@ router.put('/orders/:id/items', (req, res) => {
   if (!order) return res.status(404).json({ error: 'Pedido no encontrado' });
   if (!ACTIVE.includes(order.status)) return res.status(400).json({ error: 'El pedido ya está cerrado' });
   const items = Array.isArray(req.body.items) ? req.body.items : [];
+  // La misma cuenta abierta en dos equipos: si otro ya la envió a cocina, lo "sin enviar" de esta pantalla está viejo
+  // (ya salió en esa comanda) y guardarlo lo duplicaría (pasó en Wonka's: dos comandas del mismo combo)
+  if (req.body.knownBatch !== undefined && req.body.knownBatch !== null) {
+    const cur = db.prepare('SELECT COALESCE(MAX(batch), 0) AS b FROM order_items WHERE order_id = ?').get(order.id).b || 0;
+    if (Number(req.body.knownBatch) < cur) return res.status(409).json({ error: 'Este pedido se confirmó a cocina desde otro equipo. La cuenta se actualizó: revisa y agrega de nuevo solo si falta algo.', stale: true });
+  }
   const canPrice = canChangePrice(req.user);
   // Precios cambiados que ya estaban en la cuenta (los conserva aunque quien edite ahora no pueda cambiar precios)
   const prevOverrides = db.prepare('SELECT product_id, price, original_price, price_note, price_by FROM order_items WHERE order_id = ? AND batch IS NULL AND original_price IS NOT NULL').all(order.id);

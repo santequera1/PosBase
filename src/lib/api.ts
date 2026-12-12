@@ -288,7 +288,8 @@ export const api = {
   saveTableLayout: (tables: Array<{ id: number; x: number; y: number; w?: number; h?: number }>) => request<any[]>('/restaurant/tables/layout', { method: 'PUT', body: JSON.stringify({ tables }) }),
   openRestaurantOrder: (data: any) => request<any>('/restaurant/orders', { method: 'POST', body: JSON.stringify(data) }),
   getActiveOrders: (type?: string) => request<any[]>(`/restaurant/orders/active${type ? '?type=' + type : ''}`),
-  setOrderItems: (id: number, items: any[]) => request<any>(`/restaurant/orders/${id}/items`, { method: 'PUT', body: JSON.stringify({ items }) }),
+  /** knownBatch: última comanda que conoce esta pantalla; si otro equipo envió una después, el servidor rechaza (la cuenta está desactualizada) */
+  setOrderItems: (id: number, items: any[], knownBatch?: number) => request<any>(`/restaurant/orders/${id}/items`, { method: 'PUT', body: JSON.stringify({ items, knownBatch }) }),
   removeSentItem: (id: number, itemId: number, quantity?: number, reason?: string) => request<any>(`/restaurant/orders/${id}/items/${itemId}${qstr({ quantity, reason })}`, { method: 'DELETE' }),
   // Precio de un producto solo en esta venta (cortesía $0 o precio especial)
   setItemPrice: (id: number, itemId: number, data: { price: number; units?: number; reason?: string }) => request<any>(`/restaurant/orders/${id}/items/${itemId}/price`, { method: 'POST', body: JSON.stringify(data) }),
