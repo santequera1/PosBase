@@ -182,6 +182,7 @@ function postPayroll(db, e, ctx, third, payable) {
     { account: ensureAccount(db, map.payrollBonus, map.payrollExpense), debit: s.novelties_bonus || 0, third: t, description: 'Bonificaciones, comisiones y otros pagos', docRef },
     { account: map.payrollExpense, credit: s.novelties_absence || 0, third: t, description: 'Faltas y licencias no remuneradas', docRef },
     { account: map.payrollAllowance, debit: s.allowance_total || 0, third: t, description: 'Auxilio de transporte', docRef },
+    { account: ensureAccount(db, '510536', map.payrollExpense), debit: s.prima_total || 0, third: t, description: 'Prima de servicios', docRef },
     { account: map.tipsPayable, debit: s.tips_total || 0, third: t, description: 'Propinas entregadas', docRef },
     { account: map.payrollHealth, credit: health + legalOther, third: t, description: 'Salud (aporte del trabajador)', docRef },
     { account: map.payrollPension, credit: pension, third: t, description: 'Pensión (aporte del trabajador)', docRef },
@@ -542,7 +543,7 @@ function thirdPartiesReport(db, { from, to }) {
     WHERE c.document_id != '222222222222' OR c.phone != '' GROUP BY c.id ORDER BY sales DESC`).all(from, to);
   require('./prima').ensurePrimaTable(db);
   const emp = db.prepare(`SELECT e.id, e.name, e.document, e.phone, e.email, e.position, COALESCE(SUM(s.total), 0) AS payroll, COALESCE(SUM(s.legal_deductions_total), 0) AS legalDeductions, COUNT(s.id) AS settlements,
-    (SELECT COALESCE(SUM(p.amount), 0) FROM payroll_primas p WHERE p.employee_id = e.id AND p.status = 'paid' AND date(p.paid_at) BETWEEN ? AND ?) AS primas
+    (SELECT COALESCE(SUM(p.amount), 0) FROM payroll_primas p WHERE p.employee_id = e.id AND p.status = 'paid' AND p.settlement_id IS NULL AND date(p.paid_at) BETWEEN ? AND ?) AS primas
     FROM employees e LEFT JOIN payroll_settlements s ON s.employee_id = e.id AND s.status = 'paid' AND date(s.paid_at) BETWEEN ? AND ? GROUP BY e.id ORDER BY payroll DESC`).all(from, to, from, to);
   const mapT = r => ({ id: r.id, name: r.name, legalName: r.legal_name || '', docType: r.doc_type || (r.is_company ? 'NIT' : ''), doc: r.nit || r.document_id || '', dv: r.dv || '', personType: r.person_type || '', address: r.address || '', city: r.city || '', state: r.state || '', country: r.country || 'Colombia', postalCode: r.postal_code || '', phone: r.phone || '', email: r.email || '', ciiu: r.ciiu || '', ivaResponsible: Boolean(r.iva_responsible), regime: r.regime || '' });
   return {

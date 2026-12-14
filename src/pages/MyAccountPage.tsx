@@ -143,6 +143,7 @@ const MyAccountPage = () => {
               {nv!.itemized ? nv!.plus.map((n: any) => <Line key={n.id} k={noveltyText(n)} v={n.amount} data-my-nov-line={n.type} />)
                 : (cur.noveltiesExtras || 0) + (cur.noveltiesBonus || 0) ? <Line k="Novedades (extras y bonificaciones)" v={(cur.noveltiesExtras || 0) + (cur.noveltiesBonus || 0)} /> : null}
               {cur.bonuses ? <Line k="Bonificación" v={cur.bonuses} /> : null}
+              {cur.primaTotal ? <Line k="Prima de servicios" v={cur.primaTotal} data-my-prima-line /> : null}
               {cur.legalDeductionsTotal ? <Line k="Salud y pensión" v={cur.legalDeductionsTotal} minus /> : null}
               {cur.advancesTotal ? <Line k="Anticipos" v={cur.advancesTotal} minus /> : null}
               {cur.loansTotal ? <Line k="Préstamos y consumos (cuotas)" v={cur.loansTotal} minus /> : null}
@@ -162,6 +163,7 @@ const MyAccountPage = () => {
               {!(p.extras || []).length && p.extrasTotal ? <Line k="Horas extra y recargos" v={p.extrasTotal} /> : null}
               {p.allowanceTotal ? <Line k="Auxilio de transporte" v={p.allowanceTotal} /> : null}
               {p.tipsTotal ? <Line k="Propinas" v={p.tipsTotal} /> : null}
+              {(p.primas || []).map((x: any) => <Line key={x.label} k={x.label} v={x.amount} data-my-prima-line />)}
               {(p.novelties || []).filter((n: any) => sign(n) > 0).map((n: any) => <Line key={n.id} k={noveltyText(n)} v={n.amount} data-my-nov-line={n.type} />)}
               {p.legalDeductionsTotal ? <Line k="Salud y pensión" v={p.legalDeductionsTotal} minus /> : null}
               {p.advancesTotal ? <Line k="Anticipos" v={p.advancesTotal} minus /> : null}
@@ -282,6 +284,21 @@ const MyAccountPage = () => {
               </div>
             ))}
             {advances.map((a: any) => <div key={'a' + a.id} className="px-4 py-2.5 flex justify-between"><span><b>Anticipo</b> · {fmtDate(a.date)}{a.notes ? ` · ${a.notes}` : ''}</span><span className="font-bold">{formatPrice(a.amount)}</span></div>)}
+          </div>
+        </Card>
+      )}
+
+      {(data.primas || []).length > 0 && (
+        <Card title="Mi prima de servicios" icon={Wallet}>
+          <div className="divide-y divide-border" data-my-primas>
+            {data.primas.map((x: any) => (
+              <div key={x.id} className="px-4 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <span className="min-w-0"><b className="text-brand-dark">{x.label}</b><span className="block text-[10px] text-muted-foreground">{x.days} días · sueldo {formatPrice(x.salary)}{x.allowance ? ` + auxilio ${formatPrice(x.allowance)}` : ''} · base × días ÷ 360</span></span>
+                <span className="text-right shrink-0"><b>{formatPrice(x.amount)}</b>
+                  <span className={cn('block mt-0.5 px-1.5 py-0.5 rounded-md text-[10px] font-bold', x.status === 'paid' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800')}>
+                    {x.status === 'paid' ? `Pagada${x.paidAt ? ' el ' + fmtDate(String(x.paidAt).slice(0, 10)) : ''}` : x.settlementId ? 'En tu liquidación, por pagar' : 'Por pagar'}</span></span>
+              </div>
+            ))}
           </div>
         </Card>
       )}

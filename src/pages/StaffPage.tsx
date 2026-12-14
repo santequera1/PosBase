@@ -482,6 +482,7 @@ const SettlementsTab = ({ employees, onChanged }: { employees: Employee[]; onCha
   const [payoffLoans, setPayoffLoans] = useState<number[]>([]);
   // Días trabajados escritos a mano ('' = los del período o las asistencias)
   const [days, setDays] = useState('');
+  const [skipPrima, setSkipPrima] = useState(false);
   const daysTimer = useRef<any>(null);
   const [bonuses, setBonuses] = useState('');
   const [deductions, setDeductions] = useState('');
@@ -504,29 +505,33 @@ const SettlementsTab = ({ employees, onChanged }: { employees: Employee[]; onCha
 
   const calculate = async () => {
     if (!employeeId) return;
-    setCalculating(true); setError(''); setPreview(null); setSkipLoans([]); setPayoffLoans([]); setDays('');
+    setCalculating(true); setError(''); setPreview(null); setSkipLoans([]); setPayoffLoans([]); setDays(''); setSkipPrima(false);
     try { setPreview(await api.previewSettlement(employeeId, from, to)); } catch (e: any) { setError(e.message); }
     setCalculating(false);
   };
   const setLoanOpts = async (skip: number[], payoff: number[]) => {
     setSkipLoans(skip); setPayoffLoans(payoff);
-    try { setPreview(await api.previewSettlement(employeeId, from, to, { skipLoans: skip, payoffLoans: payoff }, days)); } catch (e: any) { setError(e.message); }
+    try { setPreview(await api.previewSettlement(employeeId, from, to, { skipLoans: skip, payoffLoans: payoff }, days, skipPrima)); } catch (e: any) { setError(e.message); }
   };
   // Al cambiar los días trabajados se recalcula (con una pequeña espera para no pedirlo en cada tecla)
   const applyDays = (v: string) => {
     setDays(v);
     clearTimeout(daysTimer.current);
     daysTimer.current = setTimeout(async () => {
-      try { setPreview(await api.previewSettlement(employeeId, from, to, { skipLoans, payoffLoans }, v)); } catch (e: any) { setError(e.message); }
+      try { setPreview(await api.previewSettlement(employeeId, from, to, { skipLoans, payoffLoans }, v, skipPrima)); } catch (e: any) { setError(e.message); }
     }, 350);
   };
   const addHoliday = async (h: any) => {
     setAddingHoliday(h.date); setError('');
     try {
       await api.addNovelty({ employeeId, date: h.date, type: 'holiday_worked', quantity: 1, notes: h.name ? `Festivo: ${h.name}` : 'Festivo trabajado' });
-      setPreview(await api.previewSettlement(employeeId, from, to, { skipLoans, payoffLoans }, days));
+      setPreview(await api.previewSettlement(employeeId, from, to, { skipLoans, payoffLoans }, days, skipPrima));
     } catch (e: any) { setError(e.message); }
     setAddingHoliday('');
+  };
+  const togglePrima = async (skip: boolean) => {
+    setSkipPrima(skip);
+    try { setPreview(await api.previewSettlement(employeeId, from, to, { skipLoans, payoffLoans }, days, skip)); } catch (e: any) { setError(e.message); }
   };
   const total = preview ? preview.subtotal + (Number(bonuses) || 0) - (Number(deductions) || 0) : 0;
   const save = async () => {
@@ -534,7 +539,7 @@ const SettlementsTab = ({ employees, onChanged }: { employees: Employee[]; onCha
     // Liquidar antes de que termine el período: lo que se consuma o se registre después queda para la siguiente quincena
     if (to > today && !window.confirm(`El período termina el ${fmtDate(to)} y hoy es ${fmtDate(today)}. Si guardas ahora, los consumos, novedades y días que lleguen después de hoy NO entran en esta liquidación (quedan para la siguiente). ¿Guardar de todas formas?`)) return;
     try {
-      await api.createSettlement({ employeeId, from, to, bonuses: Number(bonuses) || 0, deductions: Number(deductions) || 0, notes, skipLoans, payoffLoans, days: days === '' ? undefined : Number(days) });
+      await api.createSettlement({ employeeId, from, to, bonuses: Number(bonuses) || 0, deductions: Number(deductions) || 0, notes, skipLoans, payoffLoans, days: days === '' ? undefined : Number(days), skipPrima });
       setPreview(null); setBonuses(''); setDeductions(''); setNotes(''); setDays(''); loadList(); onChanged();
     } catch (e: any) { setError(e.message); }
   };
@@ -635,6 +640,12 @@ const SettlementsTab = ({ employees, onChanged }: { employees: Employee[]; onCha
                     <ul className="text-[11px] text-muted-foreground mt-1">{preview.advances.map((a: any) => <li key={a.id}>· {fmtDate(a.date)} {formatPrice(a.amount)}{a.notes ? ` (${a.notes})` : ''}</li>)}</ul>
                   </div>
                 )}
+                {preview.primasAvailable > 0 && (
+                  <div className="py-1.5" data-prima-line>
+                    {(preview.primas || []).map((p: any) => <div key={p.id} className="flex justify-between text-emerald-800"><span>{p.label} · {p.days} días</span><span>+ {formatPrice(p.amount)}</span></div>)}
+                    <label className="flex items-center gap-1 text-[11px] text-muted-foreground mt-0.5"><input type="checkbox" checked={!skipPrima} onChange={e => togglePrima(!e.target.checked)} data-prima-include /> Pagar la prima con esta liquidación (no lleva descuento de salud ni pensión)</label>
+                  </div>
+                )}
                 {(preview.legalDeductions?.lines || []).map((l: any) => <div key={l.key} className="flex justify-between py-1.5 text-red-700"><span>{l.label} <span className="text-[11px] text-muted-foreground">· sobre {formatPrice(preview.salaryBase)}</span></span><span>− {formatPrice(l.amount)}</span></div>)}
                 {!(preview.novelties || []).length && <p className="text-[11px] text-muted-foreground py-1 flex items-center gap-1"><ClipboardList size={11} /> Sin novedades en el período (festivos, faltas, bonos, préstamos se registran en la pestaña Novedades).</p>}
                 <div className="grid grid-cols-2 gap-2 py-2">
@@ -676,7 +687,7 @@ const SettlementsTab = ({ employees, onChanged }: { employees: Employee[]; onCha
                     {s.status === 'paid' ? <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold flex items-center gap-1"><CheckCircle2 size={10} /> Pagada</span> : <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold flex items-center gap-1"><Clock size={10} /> Pendiente</span>}
                   </div>
                   <button onClick={() => { const e = employees.find(x => x.id === s.employeeId); openPayslip(s, e ? { name: e.name, document: (e as any).document, position: e.position } : undefined); }} className="float-right ml-2 px-2 py-1 rounded-lg border border-border bg-white text-[11px] font-semibold" data-admin-payslip={s.id}>Comprobante</button>
-                  <p className="text-[11px] text-muted-foreground">{fmtDate(s.periodStart)} – {fmtDate(s.periodEnd)} · base {formatPrice(s.baseTotal)}{s.extrasTotal ? ` + extras ${formatPrice(s.extrasTotal)}` : ''}{s.allowanceTotal ? ` + auxilio ${formatPrice(s.allowanceTotal)}` : ''} + propinas {formatPrice(s.tipsTotal)}{s.advancesTotal ? ` − anticipos ${formatPrice(s.advancesTotal)}` : ''}{s.legalDeductionsTotal ? ` − salud/pensión ${formatPrice(s.legalDeductionsTotal)}` : ''}{s.deductions ? ` − descuentos ${formatPrice(s.deductions)}` : ''}{s.bonuses ? ` + bonos ${formatPrice(s.bonuses)}` : ''}{(s.noveltiesExtras || 0) + (s.noveltiesBonus || 0) ? ` + novedades ${formatPrice((s.noveltiesExtras || 0) + (s.noveltiesBonus || 0))}` : ''}{(s.noveltiesAbsence || 0) + (s.noveltiesDeductions || 0) ? ` − novedades ${formatPrice((s.noveltiesAbsence || 0) + (s.noveltiesDeductions || 0))}` : ''}{s.loansTotal ? ` − préstamos ${formatPrice(s.loansTotal)}` : ''}</p>
+                  <p className="text-[11px] text-muted-foreground">{fmtDate(s.periodStart)} – {fmtDate(s.periodEnd)} · base {formatPrice(s.baseTotal)}{s.extrasTotal ? ` + extras ${formatPrice(s.extrasTotal)}` : ''}{s.allowanceTotal ? ` + auxilio ${formatPrice(s.allowanceTotal)}` : ''} + propinas {formatPrice(s.tipsTotal)}{s.advancesTotal ? ` − anticipos ${formatPrice(s.advancesTotal)}` : ''}{s.legalDeductionsTotal ? ` − salud/pensión ${formatPrice(s.legalDeductionsTotal)}` : ''}{s.deductions ? ` − descuentos ${formatPrice(s.deductions)}` : ''}{s.bonuses ? ` + bonos ${formatPrice(s.bonuses)}` : ''}{(s.noveltiesExtras || 0) + (s.noveltiesBonus || 0) ? ` + novedades ${formatPrice((s.noveltiesExtras || 0) + (s.noveltiesBonus || 0))}` : ''}{(s.noveltiesAbsence || 0) + (s.noveltiesDeductions || 0) ? ` − novedades ${formatPrice((s.noveltiesAbsence || 0) + (s.noveltiesDeductions || 0))}` : ''}{s.loansTotal ? ` − préstamos ${formatPrice(s.loansTotal)}` : ''}{s.primaTotal ? ` + prima ${formatPrice(s.primaTotal)}` : ''}</p>
                   <div className="flex items-center justify-between">
                     <p className="text-sm font-bold text-brand-primary">{formatPrice(s.total)}</p>
                     <div className="flex gap-1">

@@ -42,7 +42,7 @@ const SET_SELECT = `SELECT s.id, s.employee_id AS employeeId, e.name AS employee
   s.pay_mode AS payMode, s.units, s.unit_amount AS unitAmount, s.base_total AS baseTotal, s.tips_total AS tipsTotal, s.advances_total AS advancesTotal,
   s.bonuses, s.deductions, s.total, s.status, s.paid_at AS paidAt, s.payment_method AS paymentMethod, s.expense_id AS expenseId, s.notes, s.created_at AS createdAt,
   s.extras_total AS extrasTotal, s.allowance_total AS allowanceTotal, s.legal_deductions_total AS legalDeductionsTotal, s.details,
-  s.novelties_extras AS noveltiesExtras, s.novelties_bonus AS noveltiesBonus, s.novelties_absence AS noveltiesAbsence, s.novelties_deductions AS noveltiesDeductions, COALESCE(s.loans_total, 0) AS loansTotal
+  s.novelties_extras AS noveltiesExtras, s.novelties_bonus AS noveltiesBonus, s.novelties_absence AS noveltiesAbsence, s.novelties_deductions AS noveltiesDeductions, COALESCE(s.loans_total, 0) AS loansTotal, COALESCE(s.prima_total, 0) AS primaTotal
   FROM payroll_settlements s JOIN employees e ON e.id = s.employee_id`;
 
 const mapEmp = r => ({ ...r, active: Boolean(r.active), payModeLabel: PAY_MODE_LABEL[r.payMode] || r.payMode, hoursPerDay: Number(r.hoursPerDay) > 0 ? Number(r.hoursPerDay) : 8,
@@ -366,6 +366,10 @@ function computeSettlement(db, emp, from, to, loanOpts = {}, opts = {}) {
   const extrasTotal = extras.extrasTotal;
   const allowance = payroll.computeAllowance(emp, cfg, from, to, attendance.length, daysWorked);
   const salaryBase = Math.max(0, baseTotal + extrasTotal + novelties.extras + novelties.bonus - novelties.absence);
+  // Prima de servicios guardada y sin pagar: se paga con esta liquidación (no entra a la base de salud y pensión)
+  const primas = opts.skipPrima ? [] : PRIMA.pendingPrimas(db, emp.id);
+  const primaTotal = primas.reduce((a, p) => a + p.amount, 0);
+  const primasAvailable = opts.skipPrima ? PRIMA.pendingPrimas(db, emp.id).length : primas.length;
   const legalDeductions = payroll.computeLegalDeductions(emp, cfg, salaryBase);
   // Festivos del período: si trabajó, el recargo de ley se suma con la novedad "Festivo trabajado"
   // (o lo calcula la asistencia, si tiene activadas las extras y recargos y marcó ese día)
@@ -383,14 +387,14 @@ function computeSettlement(db, emp, from, to, loanOpts = {}, opts = {}) {
     attendance, tipsDirect, tipsShared, sharedDetail, tipsTotal, tipsSeparate, tipsAccrued: acc.total, advances, advancesTotal,
     extras, extrasTotal, allowance, allowanceTotal: allowance.amount, salaryBase, legalDeductions, legalDeductionsTotal: legalDeductions.total, config: cfg,
     novelties: novelties.rows, noveltiesExtras: novelties.extras, noveltiesBonus: novelties.bonus, noveltiesAbsence: novelties.absence, noveltiesDeductions: novelties.deductions,
-    loans: loans.lines, loansTotal: loans.total, loanPlan: loans, holidays,
-    subtotal: baseTotal + extrasTotal + allowance.amount + tipsTotal + novelties.extras + novelties.bonus - novelties.absence - novelties.deductions - advancesTotal - loans.total - legalDeductions.total,
+    loans: loans.lines, loansTotal: loans.total, loanPlan: loans, holidays, primas, primaTotal, primasAvailable,
+    subtotal: primaTotal + baseTotal + extrasTotal + allowance.amount + tipsTotal + novelties.extras + novelties.bonus - novelties.absence - novelties.deductions - advancesTotal - loans.total - legalDeductions.total,
   };
 }
 
 const idList = v => (Array.isArray(v) ? v : String(v || '').split(',')).map(Number).filter(n => n > 0);
 const loanOptsFrom = q => ({ skip: idList(q.skipLoans), payoff: idList(q.payoffLoans) });
-const calcOptsFrom = q => ({ days: q.days });
+const calcOptsFrom = q => ({ days: q.days, skipPrima: q.skipPrima === true || q.skipPrima === '1' || q.skipPrima === 'true' });
 
 router.get('/settlements/preview', ADMIN, (req, res) => {
   const db = getDb();
@@ -424,12 +428,13 @@ router.post('/settlements', ADMIN, (req, res) => {
   const c = computeSettlement(db, emp, from, to, loanOptsFrom(req.body), calcOptsFrom(req.body));
   const bonuses = Math.max(0, Math.round(Number(req.body.bonuses) || 0));
   const deductions = Math.max(0, Math.round(Number(req.body.deductions) || 0));
-  const total = c.baseTotal + c.extrasTotal + c.allowanceTotal + c.tipsTotal + bonuses + c.noveltiesExtras + c.noveltiesBonus - c.noveltiesAbsence - c.noveltiesDeductions - c.advancesTotal - c.loansTotal - c.legalDeductionsTotal - deductions;
+  const total = c.primaTotal + c.baseTotal + c.extrasTotal + c.allowanceTotal + c.tipsTotal + bonuses + c.noveltiesExtras + c.noveltiesBonus - c.noveltiesAbsence - c.noveltiesDeductions - c.advancesTotal - c.loansTotal - c.legalDeductionsTotal - deductions;
   const details = JSON.stringify({
     unitLabel: c.unitLabel, periodDays: c.periodDays, daysWorked: c.daysWorked, dayValue: c.dayValue,
     extras: c.extras.lines, hours: c.extras.hoursSummary, hourlyValue: c.extras.hourlyValue, hoursPerDay: c.extras.hoursPerDay, sundayPct: c.extras.sundayPct,
     allowance: c.allowance, legalDeductions: c.legalDeductions.lines, salaryBase: c.salaryBase, tipsDirect: c.tipsDirect, tipsShared: c.tipsShared, tipsSeparate: c.tipsSeparate,
     novelties: c.novelties.map(n => ({ id: n.id, date: n.date, type: n.type, label: n.label, group: n.group, quantity: n.quantity, amount: n.amount, notes: n.notes, holidayName: n.type === 'holiday_worked' ? payroll.holidayName(n.date) : undefined })),
+    primas: c.primas.map(p => ({ id: p.id, label: p.label, days: p.days, salary: p.salary, allowance: p.allowance, amount: p.amount })),
     loans: c.loans.filter(l => !l.skipped).map(l => ({ id: l.id, number: l.number, installments: l.installments, frequency: l.frequency, amount: l.amount, balance: l.balance - l.amount, payoff: l.payoff, notes: l.notes })),
   });
   const info = db.prepare(`INSERT INTO payroll_settlements (employee_id, period_start, period_end, pay_mode, units, unit_amount, base_total, tips_total, advances_total, bonuses, deductions, total, status, notes,
@@ -438,6 +443,10 @@ router.post('/settlements', ADMIN, (req, res) => {
     .run(emp.id, from, to, emp.payMode, c.units, c.unitAmount, c.baseTotal, c.tipsTotal, c.advancesTotal, bonuses, deductions, total, String(req.body.notes || '').trim(),
       c.extrasTotal, c.allowanceTotal, c.legalDeductionsTotal, details, c.noveltiesExtras, c.noveltiesBonus, c.noveltiesAbsence, c.noveltiesDeductions, c.loansTotal);
   const id = Number(info.lastInsertRowid);
+  if (c.primas.length) {
+    db.prepare('UPDATE payroll_settlements SET prima_total = ? WHERE id = ?').run(c.primaTotal, id);
+    db.prepare(`UPDATE payroll_primas SET settlement_id = ? WHERE id IN (${c.primas.map(() => '?').join(',')})`).run(id, ...c.primas.map(p => p.id));
+  }
   PX.applyLoanPlan(db, emp.id, to, id, c.loanPlan);
   if (c.novelties.length) db.prepare(`UPDATE payroll_novelties SET settlement_id = ? WHERE id IN (${c.novelties.map(() => '?').join(',')})`).run(id, ...c.novelties.map(n => n.id));
   if (c.advances.length) db.prepare(`UPDATE advances SET settled = 1, settlement_id = ? WHERE id IN (${c.advances.map(() => '?').join(',')})`).run(id, ...c.advances.map(a => a.id));
@@ -467,6 +476,7 @@ router.post('/settlements/:id/pay', ADMIN, (req, res) => {
     expenseId = Number(info.lastInsertRowid);
   }
   db.prepare("UPDATE payroll_settlements SET status = 'paid', paid_at = ?, payment_method = ?, expense_id = ? WHERE id = ?").run(now(db), paymentMethod, expenseId, cur.id);
+  db.prepare("UPDATE payroll_primas SET status = 'paid', paid_at = ?, payment_method = ?, from_cash_register = ? WHERE settlement_id = ?").run(now(db), paymentMethod, fromCash ? 1 : 0, cur.id);
   res.json(mapSet(db.prepare(`${SET_SELECT} WHERE s.id = ?`).get(cur.id)));
 });
 
@@ -480,6 +490,7 @@ router.delete('/settlements/:id', ADMIN, (req, res) => {
   }
   db.prepare('UPDATE advances SET settled = 0, settlement_id = NULL WHERE settlement_id = ?').run(cur.id);
   db.prepare('UPDATE payroll_novelties SET settlement_id = NULL WHERE settlement_id = ?').run(cur.id);
+  db.prepare("UPDATE payroll_primas SET settlement_id = NULL, status = 'pending', paid_at = NULL, payment_method = NULL, from_cash_register = 0 WHERE settlement_id = ?").run(cur.id);
   PX.revertLoanPayments(db, cur.id);
   db.prepare('DELETE FROM payroll_settlements WHERE id = ?').run(cur.id);
   res.json({ success: true });
@@ -515,8 +526,8 @@ router.put('/prima', ADMIN, (req, res) => {
     for (const r of rows) {
       const emp = db.prepare(`${EMP_SELECT} WHERE id = ?`).get(Number(r.employeeId));
       if (!emp) continue;
-      const cur = db.prepare('SELECT id, status FROM payroll_primas WHERE employee_id = ? AND year = ? AND semester = ?').get(emp.id, year, semester);
-      if (cur && cur.status === 'paid') { skipped++; continue; }
+      const cur = db.prepare('SELECT id, status, settlement_id AS settlementId FROM payroll_primas WHERE employee_id = ? AND year = ? AND semester = ?').get(emp.id, year, semester);
+      if (cur && (cur.status === 'paid' || cur.settlementId)) { skipped++; continue; }
       if (!r.include) { if (cur) { db.prepare('DELETE FROM payroll_primas WHERE id = ?').run(cur.id); removed++; } continue; }
       const salary = int(r.salary, 100000000), allowance = int(r.allowance, 10000000), days = int(r.days, 180), unpaidDays = int(r.unpaidDays, 180);
       const amount = PRIMA.primaAmount(salary, allowance, days);
@@ -537,6 +548,7 @@ router.post('/prima/:id/pay', ADMIN, (req, res) => {
   const cur = PRIMA.mapPrima(db.prepare(`${PRIMA.PRIMA_SELECT} WHERE p.id = ?`).get(Number(req.params.id)));
   if (!cur) return res.status(404).json({ error: 'Prima no encontrada' });
   if (cur.status === 'paid') return res.status(400).json({ error: 'Esta prima ya está pagada' });
+  if (cur.settlementId) return res.status(400).json({ error: `Esta prima está en la liquidación #${cur.settlementId}: se paga con ella` });
   if (!(cur.amount > 0)) return res.status(400).json({ error: 'La prima está en cero' });
   const paymentMethod = ['cash', 'transfer', 'card'].includes(req.body?.paymentMethod) ? req.body.paymentMethod : 'cash';
   const fromCash = Boolean(req.body?.fromCashRegister) && paymentMethod === 'cash';
@@ -565,8 +577,9 @@ router.post('/prima/:id/pay', ADMIN, (req, res) => {
 router.delete('/prima/:id', ADMIN, (req, res) => {
   const db = getDb();
   PRIMA.ensurePrimaTable(db);
-  const cur = db.prepare('SELECT id, expense_id AS expenseId FROM payroll_primas WHERE id = ?').get(Number(req.params.id));
+  const cur = db.prepare('SELECT id, expense_id AS expenseId, settlement_id AS settlementId FROM payroll_primas WHERE id = ?').get(Number(req.params.id));
   if (!cur) return res.status(404).json({ error: 'Prima no encontrada' });
+  if (cur.settlementId) return res.status(400).json({ error: `Esta prima está en la liquidación #${cur.settlementId}: anula esa liquidación primero` });
   if (cur.expenseId) {
     const exp = db.prepare('SELECT id, cash_movement_id AS cm FROM expenses WHERE id = ?').get(cur.expenseId);
     if (exp) { removeCashMovementIfOpen(db, exp.cm); db.prepare('DELETE FROM expense_payments WHERE expense_id = ?').run(exp.id); db.prepare('DELETE FROM expenses WHERE id = ?').run(exp.id); }
@@ -968,7 +981,7 @@ router.get('/me', (req, res) => {
       preview = { periodStart: from, periodEnd: to, units: c.units, unitLabel: c.unitLabel, baseTotal: c.baseTotal, extrasTotal: c.extrasTotal, allowanceTotal: c.allowanceTotal,
         tipsTotal: c.tipsTotal, tipsAccrued: c.tipsAccrued, tipsSeparate: c.tipsSeparate, advancesTotal: c.advancesTotal, loansTotal: c.loansTotal, legalDeductionsTotal: c.legalDeductionsTotal,
         noveltiesExtras: c.noveltiesExtras, noveltiesBonus: c.noveltiesBonus, noveltiesAbsence: c.noveltiesAbsence, noveltiesDeductions: c.noveltiesDeductions, subtotal: c.subtotal,
-        attendance: c.attendance.length, novelties: c.novelties.map(novOut), extras: (c.extras && c.extras.lines) || [] };
+        attendance: c.attendance.length, novelties: c.novelties.map(novOut), extras: (c.extras && c.extras.lines) || [], primaTotal: c.primaTotal, primas: c.primas.map(p => ({ label: p.label, amount: p.amount })) };
     } catch (e) { preview = null; }
   }
   const loans = db.prepare(`${LOAN_SELECT} WHERE l.employee_id = ? ORDER BY (l.status = 'active') DESC, l.date DESC, l.id DESC LIMIT 200`).all(emp.id).map(mapLoan);
@@ -978,6 +991,9 @@ router.get('/me', (req, res) => {
   for (const l of loans) if (l.kind === 'consumo' && l.orderId) { l.order = orderOf.get(l.orderId) || null; l.items = itemsOf.all(l.orderId); }
   const settlements = db.prepare(`${SET_SELECT} WHERE s.employee_id = ? ORDER BY s.period_end DESC, s.id DESC LIMIT 60`).all(emp.id).map(mapSet).map(workerSet);
   const advances = db.prepare(`${ADV_SELECT} WHERE a.employee_id = ? AND a.settled = 0 ORDER BY a.date DESC`).all(emp.id).map(mapAdv);
+  PRIMA.ensurePrimaTable(db);
+  const primas = db.prepare(`${PRIMA.PRIMA_SELECT} WHERE p.employee_id = ? ORDER BY p.year DESC, p.semester DESC LIMIT 20`).all(emp.id).map(PRIMA.mapPrima)
+    .map(p => ({ id: p.id, label: PRIMA.semesterRange(p.year, p.semester).label, days: p.days, salary: p.salary, allowance: p.allowance, amount: p.amount, status: p.status, paidAt: p.paidAt, paymentMethod: p.paymentMethod, settlementId: p.settlementId }));
   // Novedades (festivos, bonificaciones, adicionales, descuentos...): primero las que faltan por liquidar
   const novelties = db.prepare(`${PX.NOV_SELECT} WHERE n.employee_id = ? ORDER BY (n.settlement_id IS NULL) DESC, n.date DESC, n.id DESC LIMIT 60`).all(emp.id).map(PX.mapNovelty).map(novOut);
   // Turnos (asistencia) recientes
@@ -1006,7 +1022,7 @@ router.get('/me', (req, res) => {
     linked: true, today: t, trackedFrom,
     employee: { ...pub, bankAccountLast4: bankAccount ? String(bankAccount).slice(-4) : '' },
     period: { from, to }, currentSettlement, preview, tipsHidden,
-    loans, settlements, advances, novelties, attendance, holidays, monthAttendance,
+    loans, settlements, advances, novelties, attendance, holidays, monthAttendance, primas,
     yearSummary: {
       year, paidTotal: yearPaid.total, paidCount: yearPaid.c,
       holidaysPaid: holidays.filter(h => h.paid && h.date.startsWith(String(year))).length,

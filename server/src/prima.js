@@ -41,6 +41,10 @@ function ensurePrimaTable(db) {
       UNIQUE(employee_id, year, semester)
     );
   `);
+  // La prima pendiente puede pagarse dentro de la liquidación de nómina (una sola transferencia)
+  const cols = t => db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name);
+  if (!cols('payroll_primas').includes('settlement_id')) db.exec('ALTER TABLE payroll_primas ADD COLUMN settlement_id INTEGER');
+  if (!cols('payroll_settlements').includes('prima_total')) db.exec('ALTER TABLE payroll_settlements ADD COLUMN prima_total INTEGER DEFAULT 0');
   ready.add(db);
 }
 
@@ -53,7 +57,7 @@ const monthlySalary = emp => emp.payMode === 'biweekly' ? Math.round(emp.baseAmo
 
 const PRIMA_SELECT = `SELECT p.id, p.employee_id AS employeeId, e.name AS employeeName, e.document, e.position, p.year, p.semester, p.period_start AS periodStart, p.period_end AS periodEnd,
   p.salary, p.allowance, p.days, p.unpaid_days AS unpaidDays, p.amount, p.status, p.paid_at AS paidAt, p.payment_method AS paymentMethod,
-  p.from_cash_register AS fromCashRegister, p.cash_movement_id AS cashMovementId, p.expense_id AS expenseId, p.notes, p.created_by AS createdBy, p.created_at AS createdAt
+  p.from_cash_register AS fromCashRegister, p.cash_movement_id AS cashMovementId, p.expense_id AS expenseId, p.settlement_id AS settlementId, p.notes, p.created_by AS createdBy, p.created_at AS createdAt
   FROM payroll_primas p JOIN employees e ON e.id = p.employee_id`;
 const mapPrima = r => r && ({ ...r, fromCashRegister: Boolean(r.fromCashRegister) });
 
@@ -112,6 +116,13 @@ function primaPreview(db, year, semester, mapEmp, EMP_SELECT) {
   return { year, semester, ...range, smmlv: cfg.smmlv, transportAllowance: cfg.transportAllowance, rows };
 }
 
+/** Primas guardadas y sin pagar que todavía no están en una liquidación: entran en la próxima (sin salud ni pensión). */
+function pendingPrimas(db, empId) {
+  ensurePrimaTable(db);
+  return db.prepare(`${PRIMA_SELECT} WHERE p.employee_id = ? AND p.status = 'pending' AND p.settlement_id IS NULL AND p.amount > 0 ORDER BY p.year, p.semester`).all(empId).map(mapPrima)
+    .map(p => ({ ...p, label: `Prima de servicios (${semesterRange(p.year, p.semester).label})` }));
+}
+
 const primaAmount = (salary, allowance, days) => Math.round(((Math.max(0, salary) + Math.max(0, allowance)) * Math.max(0, days)) / 360);
 
-module.exports = { ensurePrimaTable, semesterRange, primaPreview, primaAmount, PRIMA_SELECT, mapPrima, monthlySalary };
+module.exports = { pendingPrimas, ensurePrimaTable, semesterRange, primaPreview, primaAmount, PRIMA_SELECT, mapPrima, monthlySalary };

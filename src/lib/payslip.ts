@@ -37,6 +37,7 @@ export function payslipHtml(s: any, emp?: { name?: string; document?: string; po
     ['Propinas', s.tipsTotal || 0],
     ...(nv.itemized ? nv.plus.map((n: any) => [noveltyText(n), n.amount] as [string, number]) : [['Novedades (extras y bonificaciones)', (s.noveltiesExtras || 0) + (s.noveltiesBonus || 0)] as [string, number]]),
     ['Bonificación', s.bonuses || 0],
+    ...((det.primas || []).length ? (det.primas as any[]).map((p: any) => [`${p.label} · ${p.days} días`, p.amount] as [string, number]) : [['Prima de servicios', s.primaTotal || 0] as [string, number]]),
   ];
   const ded: Array<[string, number]> = [
     ['Salud y pensión', s.legalDeductionsTotal || 0],

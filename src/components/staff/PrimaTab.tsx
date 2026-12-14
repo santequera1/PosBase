@@ -58,19 +58,19 @@ export const PrimaTab = () => {
     const e = edits[r.employeeId]; const s = r.saved;
     if (!e) return false;
     if (!s) return e.include;
-    if (s.status === 'paid') return false;
+    if (s.status === 'paid' || s.settlementId) return false;
     return !e.include || e.salary !== s.salary || (e.allowanceOn ? calc(r).allowance : 0) !== s.allowance || e.unpaid !== s.unpaidDays || (e.notes || '') !== (s.notes || '');
   };
   const dirty = shown.some(isDirty);
   const included = shown.filter(r => edits[r.employeeId]?.include);
-  const total = included.reduce((a, r) => a + (r.saved?.status === 'paid' ? r.saved.amount : calc(r).amount), 0);
+  const total = included.reduce((a, r) => a + (r.saved?.status === 'paid' || r.saved?.settlementId ? r.saved.amount : calc(r).amount), 0);
   const paidTotal = shown.filter(r => r.saved?.status === 'paid').reduce((a, r) => a + r.saved.amount, 0);
   const setE = (id: number, patch: Partial<Edit>) => setEdits(p => ({ ...p, [id]: { ...p[id], ...patch } }));
 
   const save = async () => {
     setSaving(true); setMsg({});
     try {
-      const payload = shown.filter(r => r.saved?.status !== 'paid').map(r => {
+      const payload = shown.filter(r => r.saved?.status !== 'paid' && !r.saved?.settlementId).map(r => {
         const e = edits[r.employeeId]; const c = calc(r);
         return { employeeId: r.employeeId, include: e.include, salary: e.salary, allowance: c.allowance, days: c.days, unpaidDays: e.unpaid, notes: e.notes };
       });
@@ -154,7 +154,7 @@ ${s.notes ? `<p class="muted">Nota: ${esc(s.notes)}</p>` : ''}
           </div>
         </div>
         <p className="text-[11px] text-muted-foreground flex items-start gap-1.5 bg-muted/30 rounded-lg p-2.5"><Info size={13} className="shrink-0 mt-0.5" />
-          <span>Prima = (sueldo mensual + auxilio de transporte si lo recibe) × días trabajados ÷ 360. Un semestre completo son 180 días (medio sueldo). Solo para sueldo fijo; a los de pago por día o por turno no se les calcula. Los días no trabajados salen de las faltas y licencias registradas en Novedades y de los días pagados de menos en las liquidaciones: revísalos y corrígelos si hace falta.</span></p>
+          <span><b>Para pagarla junto con el sueldo (una sola transferencia):</b> guarda el cálculo y no le des "Pagar" aquí; sale sola en la próxima liquidación de cada uno, sin descuento de salud ni pensión. Prima = (sueldo mensual + auxilio de transporte si lo recibe) × días trabajados ÷ 360. Un semestre completo son 180 días (medio sueldo). Solo para sueldo fijo; a los de pago por día o por turno no se les calcula. Los días no trabajados salen de las faltas y licencias registradas en Novedades y de los días pagados de menos en las liquidaciones: revísalos y corrígelos si hace falta.</span></p>
 
         <div className="overflow-x-auto">
           <table className="w-full text-xs">
@@ -164,40 +164,41 @@ ${s.notes ? `<p class="muted">Nota: ${esc(s.notes)}</p>` : ''}
             </tr></thead>
             <tbody>
               {shown.map(r => {
-                const e = edits[r.employeeId]; const s = r.saved; const paid = s?.status === 'paid'; const c = calc(r);
+                const e = edits[r.employeeId]; const s = r.saved; const paid = s?.status === 'paid'; const c = calc(r); const locked = paid || !!s?.settlementId;
                 if (!e) return null;
                 const over2 = e.salary > data.smmlv * 2;
                 return (
                   <tr key={r.employeeId} className={cn('border-b border-border align-top', !e.include && 'opacity-50')} data-prima-row={r.employeeId}>
-                    <td className="py-2 pr-2"><input type="checkbox" checked={e.include} disabled={paid} onChange={ev => setE(r.employeeId, { include: ev.target.checked })} /></td>
+                    <td className="py-2 pr-2"><input type="checkbox" checked={e.include} disabled={paid || !!s?.settlementId} onChange={ev => setE(r.employeeId, { include: ev.target.checked })} /></td>
                     <td className="py-2 pr-2 min-w-[160px]">
                       <p className="font-semibold text-brand-dark">{r.name}</p>
                       <p className="text-[10px] text-muted-foreground">{r.position}{r.payMode === 'biweekly' ? ' · quincenal ×2' : ''}{!r.active ? ' · inactivo' : ''}</p>
                       {r.warnings.map((w: string) => <p key={w} className="text-[10px] text-amber-700 flex items-start gap-1"><AlertTriangle size={10} className="shrink-0 mt-0.5" />{w}</p>)}
-                      {!paid && r.unpaid.settlementDetail.length > 0 && <p className="text-[10px] text-muted-foreground">En liquidaciones: {r.unpaid.settlementDetail.map((x: any) => `${x.days} día(s) menos del ${fmtDate(x.from).slice(0, 5)} al ${fmtDate(x.to).slice(0, 5)}`).join(' · ')}</p>}
-                      {!paid && r.unpaid.novelties > 0 && <p className="text-[10px] text-muted-foreground">Faltas o licencias en Novedades: {r.unpaid.novelties} día(s)</p>}
-                      {!paid && e.include && <input value={e.notes} onChange={ev => setE(r.employeeId, { notes: ev.target.value })} placeholder="Nota (opcional)" className="mt-1 w-full px-2 py-1 rounded border border-input bg-card text-[11px]" />}
-                      {paid && s.notes && <p className="text-[10px] text-muted-foreground">Nota: {s.notes}</p>}
+                      {!locked && r.unpaid.settlementDetail.length > 0 && <p className="text-[10px] text-muted-foreground">En liquidaciones: {r.unpaid.settlementDetail.map((x: any) => `${x.days} día(s) menos del ${fmtDate(x.from).slice(0, 5)} al ${fmtDate(x.to).slice(0, 5)}`).join(' · ')}</p>}
+                      {!locked && r.unpaid.novelties > 0 && <p className="text-[10px] text-muted-foreground">Faltas o licencias en Novedades: {r.unpaid.novelties} día(s)</p>}
+                      {!locked && e.include && <input value={e.notes} onChange={ev => setE(r.employeeId, { notes: ev.target.value })} placeholder="Nota (opcional)" className="mt-1 w-full px-2 py-1 rounded border border-input bg-card text-[11px]" />}
+                      {locked && s.notes && <p className="text-[10px] text-muted-foreground">Nota: {s.notes}</p>}
                     </td>
-                    <td className="py-2 pr-2">{paid ? formatPrice(s.salary) : <input value={e.salary ? e.salary.toLocaleString('es-CO') : ''} onChange={ev => setE(r.employeeId, { salary: num(ev.target.value) })} className="w-28 px-2 py-1 rounded border border-input bg-card text-right" data-prima-salary={r.employeeId} />}</td>
-                    <td className="py-2 pr-2">{paid ? (s.allowance ? formatPrice(s.allowance) : '—') : (
+                    <td className="py-2 pr-2">{locked ? formatPrice(s.salary) : <input value={e.salary ? e.salary.toLocaleString('es-CO') : ''} onChange={ev => setE(r.employeeId, { salary: num(ev.target.value) })} className="w-28 px-2 py-1 rounded border border-input bg-card text-right" data-prima-salary={r.employeeId} />}</td>
+                    <td className="py-2 pr-2">{locked ? (s.allowance ? formatPrice(s.allowance) : '—') : (
                       <label className={cn('flex items-center gap-1 whitespace-nowrap', over2 && 'opacity-50')} title={over2 ? 'Gana más de 2 salarios mínimos: no recibe auxilio' : ''}>
                         <input type="checkbox" checked={e.allowanceOn && !over2} disabled={over2} onChange={ev => setE(r.employeeId, { allowanceOn: ev.target.checked })} data-prima-allowance={r.employeeId} />
                         {e.allowanceOn && !over2 ? formatPrice(data.transportAllowance) : 'No'}
                       </label>)}
                     </td>
-                    <td className="py-2 pr-2 whitespace-nowrap">{fmtDate(paid ? s.periodStart : r.from)}</td>
-                    <td className="py-2 pr-2 text-right">{paid ? s.unpaidDays : <input type="number" min={0} max={r.periodDays} value={e.unpaid} onChange={ev => setE(r.employeeId, { unpaid: Math.min(r.periodDays, num(ev.target.value)) })} className="w-14 px-2 py-1 rounded border border-input bg-card text-right" data-prima-unpaid={r.employeeId} />}</td>
-                    <td className="py-2 pr-2 text-right">{paid ? s.days : c.days}<span className="text-muted-foreground">/{r.periodDays}</span></td>
-                    <td className="py-2 pr-2 text-right font-bold text-brand-primary whitespace-nowrap" data-prima-amount={r.employeeId}>{formatPrice(paid ? s.amount : e.include ? c.amount : 0)}</td>
+                    <td className="py-2 pr-2 whitespace-nowrap">{fmtDate(locked ? s.periodStart : r.from)}</td>
+                    <td className="py-2 pr-2 text-right">{locked ? s.unpaidDays : <input type="number" min={0} max={r.periodDays} value={e.unpaid} onChange={ev => setE(r.employeeId, { unpaid: Math.min(r.periodDays, num(ev.target.value)) })} className="w-14 px-2 py-1 rounded border border-input bg-card text-right" data-prima-unpaid={r.employeeId} />}</td>
+                    <td className="py-2 pr-2 text-right">{locked ? s.days : c.days}<span className="text-muted-foreground">/{r.periodDays}</span></td>
+                    <td className="py-2 pr-2 text-right font-bold text-brand-primary whitespace-nowrap" data-prima-amount={r.employeeId}>{formatPrice(locked ? s.amount : e.include ? c.amount : 0)}</td>
                     <td className="py-2 whitespace-nowrap">
-                      {paid ? <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold inline-flex items-center gap-1"><CheckCircle2 size={10} /> Pagada</span>
+                      {paid ? <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-semibold inline-flex items-center gap-1"><CheckCircle2 size={10} /> Pagada{s.settlementId ? ' en nómina' : ''}</span>
+                        : s?.settlementId ? <span className="text-[10px] px-2 py-0.5 rounded-full bg-sky-100 text-sky-800 font-semibold inline-flex items-center gap-1" data-prima-in-settlement><Clock size={10} /> En liquidación #{s.settlementId}</span>
                         : s && !isDirty(r) ? <span className="text-[10px] px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-semibold inline-flex items-center gap-1"><Clock size={10} /> Pendiente</span>
                         : e.include ? <span className="text-[10px] px-2 py-0.5 rounded-full bg-muted text-muted-foreground font-semibold">Sin guardar</span> : null}
                       <div className="flex gap-1 mt-1">
-                        {s && !paid && !isDirty(r) && <button onClick={() => { setPaying({ ...s, employeeName: r.name }); setPayMethod('transfer'); setPayFromCash(false); }} className="px-2 py-0.5 rounded bg-brand-button text-brand-on-button text-[10px] font-semibold" data-prima-pay={r.employeeId}>Pagar</button>}
+                        {s && !paid && !s.settlementId && !isDirty(r) && <button onClick={() => { setPaying({ ...s, employeeName: r.name }); setPayMethod('transfer'); setPayFromCash(false); }} className="px-2 py-0.5 rounded bg-brand-button text-brand-on-button text-[10px] font-semibold" data-prima-pay={r.employeeId}>Pagar</button>}
                         {s && !isDirty(r) && <button onClick={() => receipt(r)} className="px-2 py-0.5 rounded border border-border bg-white text-[10px] font-semibold" title="Comprobante"><Printer size={11} /></button>}
-                        {s && <button onClick={() => remove(r)} className="p-0.5 text-muted-foreground hover:text-red-600" title="Borrar"><Trash2 size={12} /></button>}
+                        {s && !s.settlementId && <button onClick={() => remove(r)} className="p-0.5 text-muted-foreground hover:text-red-600" title="Borrar"><Trash2 size={12} /></button>}
                       </div>
                     </td>
                   </tr>

@@ -18,6 +18,7 @@ function hasCol(db, table, col) { return db.prepare(`PRAGMA table_info(${table})
 function addCol(db, table, col, def) { if (!hasCol(db, table, col)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`); }
 
 function initPayrollExtras(db) {
+  require('./prima').ensurePrimaTable(db);
   addCol(db, 'employees', 'tip_points', 'REAL DEFAULT 1');
   db.exec(`
     CREATE TABLE IF NOT EXISTS tip_payouts (

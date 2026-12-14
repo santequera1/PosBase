@@ -349,8 +349,8 @@ export const api = {
   },
   addAdvance: (data: any) => request<any>('/staff/advances', { method: 'POST', body: JSON.stringify(data) }),
   deleteAdvance: (id: number) => request<any>(`/staff/advances/${id}`, { method: 'DELETE' }),
-  previewSettlement: (employeeId: number, from: string, to: string, loans: { skipLoans?: number[]; payoffLoans?: number[] } = {}, days?: number | string) =>
-    request<any>(`/staff/settlements/preview?employeeId=${employeeId}&from=${from}&to=${to}&skipLoans=${(loans.skipLoans || []).join(',')}&payoffLoans=${(loans.payoffLoans || []).join(',')}${days !== undefined && days !== '' ? `&days=${days}` : ''}`),
+  previewSettlement: (employeeId: number, from: string, to: string, loans: { skipLoans?: number[]; payoffLoans?: number[] } = {}, days?: number | string, skipPrima?: boolean) =>
+    request<any>(`/staff/settlements/preview?employeeId=${employeeId}&from=${from}&to=${to}&skipLoans=${(loans.skipLoans || []).join(',')}&payoffLoans=${(loans.payoffLoans || []).join(',')}${days !== undefined && days !== '' ? `&days=${days}` : ''}${skipPrima ? '&skipPrima=1' : ''}`),
   getMyAccount: () => request<any>('/staff/me'),
   // Festivos: calendario del año, quién trabajó cada uno y recargo en grupo
   getHolidays: (year: number) => request<any>(`/staff/holidays/${year}`),
