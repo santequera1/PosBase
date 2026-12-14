@@ -24,6 +24,9 @@ export default defineConfig(({ mode }) => ({
   },
   plugins: [react(), mode === "development" && componentTagger()].filter(Boolean),
   build: {
+    // No vaciar dist/ al compilar: los equipos que ya tienen la app abierta siguen pidiendo las pantallas de la
+    // versión anterior (archivos con otro nombre). Si se borraran, al actualizar en plena venta verían un error.
+    emptyOutDir: false,
     chunkSizeWarningLimit: 1200,
     rollupOptions: {
       output: {

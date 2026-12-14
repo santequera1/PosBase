@@ -15,6 +15,8 @@ function recorrer(dir) {
     const st = fs.statSync(f);
     if (st.isDirectory()) { recorrer(f); continue; }
     if (!EXT.has(path.extname(nombre)) || st.size < 1024) continue;
+    // dist/ conserva archivos de versiones anteriores: los que ya tienen su .gz al día no se vuelven a comprimir
+    try { if (fs.statSync(f + '.gz').mtimeMs >= st.mtimeMs) continue; } catch {}
     const gz = zlib.gzipSync(fs.readFileSync(f), { level: 9 });
     fs.writeFileSync(f + '.gz', gz);
     archivos++; antes += st.size; despues += gz.length;
