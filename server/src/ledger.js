@@ -143,6 +143,7 @@ function postExpense(db, e, ctx) {
   const payable = e.supplier_id ? map.supplierPayable : map.expensePayable;
   const retention = e.retention || 0;
   if (e.source === 'payroll') return postPayroll(db, e, ctx, third, payable);
+  if (e.source === 'prima') return postPrima(db, e, ctx, third);
   const taxAmt = e.tax_amount || 0;
   let expenseAccount = ensureAccount(db, cat && cat.account_code, '519595');
   if (opts.inventoryMethod === 'perpetual' && cat && cat.pl_group === 'cost') expenseAccount = map.inventory;
@@ -190,13 +191,28 @@ function postPayroll(db, e, ctx, third, payable) {
   return postEntry(db, { date: e.date, source: 'payroll', sourceId: e.id, description: `Nómina: ${t.name} (${s.period_start} a ${s.period_end})`, lines });
 }
 
+/** Prima de servicios (Personal → Prima): gasto 510536 contra salarios por pagar; el pago sale con el abono del gasto. */
+function primaEmployee(db, e) {
+  try { return e.reference_id ? (db.prepare('SELECT employee_id FROM payroll_primas WHERE id = ?').get(e.reference_id) || {}).employee_id : null; } catch { return null; }
+}
+function postPrima(db, e, ctx, third) {
+  const { map } = ctx;
+  const t = thirdEmployee(db, primaEmployee(db, e)) || third;
+  const docRef = e.reference_id ? `Prima #${e.reference_id}` : `Gasto #${e.id}`;
+  return postEntry(db, { date: e.date, source: 'payroll', sourceId: e.id, description: e.description, lines: [
+    { account: ensureAccount(db, '510536', map.payrollExpense), debit: e.amount, third: t, description: 'Prima de servicios', docRef },
+    { account: map.payrollPayable, credit: e.amount, third: t, description: 'Prima por pagar', docRef },
+  ] });
+}
+
 function postExpensePayment(db, p, ctx) {
   const e = db.prepare('SELECT * FROM expenses WHERE id = ?').get(p.expense_id);
   if (!e) return null;
   const third = e.source === 'payroll' && e.reference_id
     ? (thirdEmployee(db, (db.prepare('SELECT employee_id FROM payroll_settlements WHERE id = ?').get(e.reference_id) || {}).employee_id) || thirdSupplier(db, e.supplier_id))
+    : e.source === 'prima' ? (thirdEmployee(db, primaEmployee(db, e)) || { type: 'supplier', id: null, doc: '', name: 'Sin proveedor' })
     : (thirdSupplier(db, e.supplier_id) || { type: 'supplier', id: null, doc: '', name: 'Sin proveedor' });
-  const payable = e.source === 'payroll' ? ctx.map.payrollPayable : (e.supplier_id ? ctx.map.supplierPayable : ctx.map.expensePayable);
+  const payable = e.source === 'payroll' || e.source === 'prima' ? ctx.map.payrollPayable : (e.supplier_id ? ctx.map.supplierPayable : ctx.map.expensePayable);
   const docRef = e.invoice_number ? `Fact. ${e.invoice_number}` : `Gasto #${e.id}`;
   return postEntry(db, { date: p.date, source: 'payment_out', sourceId: p.id, description: `Pago: ${e.description}${third && third.name ? ' · ' + third.name : ''}`, lines: [
     { account: payable, debit: p.amount, third, description: 'Pago a cuenta por pagar', docRef },
@@ -524,14 +540,16 @@ function thirdPartiesReport(db, { from, to }) {
   const cus = db.prepare(`SELECT c.*, COALESCE(SUM(o.total), 0) AS sales, COUNT(o.id) AS docs FROM customers c
     LEFT JOIN orders o ON (o.customer_id = c.id OR (o.customer_doc = c.document_id AND c.document_id != '222222222222')) AND o.status NOT IN ('open', 'cancelled') AND date(o.created_at) BETWEEN ? AND ?
     WHERE c.document_id != '222222222222' OR c.phone != '' GROUP BY c.id ORDER BY sales DESC`).all(from, to);
-  const emp = db.prepare(`SELECT e.id, e.name, e.document, e.phone, e.email, e.position, COALESCE(SUM(s.total), 0) AS payroll, COALESCE(SUM(s.legal_deductions_total), 0) AS legalDeductions, COUNT(s.id) AS settlements
-    FROM employees e LEFT JOIN payroll_settlements s ON s.employee_id = e.id AND s.status = 'paid' AND date(s.paid_at) BETWEEN ? AND ? GROUP BY e.id ORDER BY payroll DESC`).all(from, to);
+  require('./prima').ensurePrimaTable(db);
+  const emp = db.prepare(`SELECT e.id, e.name, e.document, e.phone, e.email, e.position, COALESCE(SUM(s.total), 0) AS payroll, COALESCE(SUM(s.legal_deductions_total), 0) AS legalDeductions, COUNT(s.id) AS settlements,
+    (SELECT COALESCE(SUM(p.amount), 0) FROM payroll_primas p WHERE p.employee_id = e.id AND p.status = 'paid' AND date(p.paid_at) BETWEEN ? AND ?) AS primas
+    FROM employees e LEFT JOIN payroll_settlements s ON s.employee_id = e.id AND s.status = 'paid' AND date(s.paid_at) BETWEEN ? AND ? GROUP BY e.id ORDER BY payroll DESC`).all(from, to, from, to);
   const mapT = r => ({ id: r.id, name: r.name, legalName: r.legal_name || '', docType: r.doc_type || (r.is_company ? 'NIT' : ''), doc: r.nit || r.document_id || '', dv: r.dv || '', personType: r.person_type || '', address: r.address || '', city: r.city || '', state: r.state || '', country: r.country || 'Colombia', postalCode: r.postal_code || '', phone: r.phone || '', email: r.email || '', ciiu: r.ciiu || '', ivaResponsible: Boolean(r.iva_responsible), regime: r.regime || '' });
   return {
     from, to,
     suppliers: sup.map(r => ({ ...mapT(r), purchases: r.purchases, iva: r.iva, retention: r.retention, docs: r.docs, base: r.purchases - r.iva, complete: Boolean(r.nit && r.address && r.city && r.email && r.ciiu) })),
     customers: cus.map(r => ({ ...mapT(r), sales: r.sales, docs: r.docs, complete: Boolean(r.document_id && r.document_id !== '222222222222' && r.address && r.city) })),
-    employees: emp.map(r => ({ id: r.id, name: r.name, doc: r.document || '', phone: r.phone || '', email: r.email || '', position: r.position, payroll: r.payroll, legalDeductions: r.legalDeductions, settlements: r.settlements })),
+    employees: emp.map(r => ({ id: r.id, name: r.name, doc: r.document || '', phone: r.phone || '', email: r.email || '', position: r.position, payroll: r.payroll + (r.primas || 0), primas: r.primas || 0, legalDeductions: r.legalDeductions, settlements: r.settlements })),
   };
 }
 

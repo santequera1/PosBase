@@ -375,6 +375,11 @@ export const api = {
   createSettlement: (data: any) => request<any>('/staff/settlements', { method: 'POST', body: JSON.stringify(data) }),
   paySettlement: (id: number, data: { paymentMethod: string; fromCashRegister?: boolean }) => request<any>(`/staff/settlements/${id}/pay`, { method: 'POST', body: JSON.stringify(data) }),
   deleteSettlement: (id: number) => request<any>(`/staff/settlements/${id}`, { method: 'DELETE' }),
+  // Prima de servicios (Personal → Prima)
+  getPrima: (year: number, semester: number) => request<any>(`/staff/prima?year=${year}&semester=${semester}`),
+  savePrima: (data: { year: number; semester: number; rows: any[] }) => request<any>('/staff/prima', { method: 'PUT', body: JSON.stringify(data) }),
+  payPrima: (id: number, data: { paymentMethod: string; fromCashRegister?: boolean }) => request<any>(`/staff/prima/${id}/pay`, { method: 'POST', body: JSON.stringify(data) }),
+  deletePrima: (id: number) => request<any>(`/staff/prima/${id}`, { method: 'DELETE' }),
   // Propinas por colaborador (saldo, abonos, liquidación) y novedades de nómina
   getTipsConfig: () => request<any>('/staff/tips/config'),
   updateTipsConfig: (data: any) => request<any>('/staff/tips/config', { method: 'PUT', body: JSON.stringify(data) }),

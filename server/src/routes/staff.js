@@ -4,6 +4,7 @@ const { requireRole, requirePerm, hasView } = require('../auth');
 const { registerCashWithdrawal, removeCashMovementIfOpen, today, now, isDate } = require('../cashHelpers');
 const payroll = require('../payroll');
 const PX = require('../payrollExtras');
+const PRIMA = require('../prima');
 const EI = require('../employeeImport');
 const L = require('../ledger');
 
@@ -46,6 +47,9 @@ const SET_SELECT = `SELECT s.id, s.employee_id AS employeeId, e.name AS employee
 
 const mapEmp = r => ({ ...r, active: Boolean(r.active), payModeLabel: PAY_MODE_LABEL[r.payMode] || r.payMode, hoursPerDay: Number(r.hoursPerDay) > 0 ? Number(r.hoursPerDay) : 8,
   overtime: Boolean(r.overtime), legalDeductions: Boolean(r.legalDeductions), transportAllowance: Boolean(r.transportAllowance), tipPoints: Number(r.tipPoints ?? 1) });
+const dmy = d => (d ? `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}` : '');
+/** No se registra trabajo antes de la fecha de ingreso del colaborador. */
+const beforeStart = (emp, date) => (emp && emp.startDate && date < emp.startDate ? `${emp.name} ingresó el ${dmy(emp.startDate)}: no se puede registrar nada antes de esa fecha` : null);
 const mapSet = r => { let details = null; try { details = r.details ? JSON.parse(r.details) : null; } catch { details = null; } return { ...r, details }; };
 const mapAdv = r => ({ ...r, fromCashRegister: Boolean(r.fromCashRegister), settled: Boolean(r.settled) });
 
@@ -196,7 +200,9 @@ router.post('/attendance', STAFF, (req, res) => {
   const db = getDb();
   const employeeId = Number(req.body.employeeId);
   const date = isDate(req.body.date) ? req.body.date : today(db);
-  if (!db.prepare('SELECT id FROM employees WHERE id = ?').get(employeeId)) return res.status(400).json({ error: 'Colaborador no encontrado' });
+  const attEmp = db.prepare('SELECT id, name, start_date AS startDate FROM employees WHERE id = ?').get(employeeId);
+  if (!attEmp) return res.status(400).json({ error: 'Colaborador no encontrado' });
+  if (beforeStart(attEmp, date)) return res.status(400).json({ error: beforeStart(attEmp, date) });
   const checkIn = req.body.checkIn ? `${date} ${String(req.body.checkIn).slice(0, 5)}:00` : null;
   const checkOut = req.body.checkOut ? `${date} ${String(req.body.checkOut).slice(0, 5)}:00` : null;
   let hours = req.body.hours !== undefined && req.body.hours !== '' ? Number(req.body.hours) : 0;
@@ -311,16 +317,22 @@ function attendanceFrom(from) {
  * (quincena = 15, mes = 30) y el pago por día por las asistencias.
  */
 function computeSettlement(db, emp, from, to, loanOpts = {}, opts = {}) {
-  const attendance = db.prepare('SELECT date, check_in AS checkIn, check_out AS checkOut, hours, source FROM attendance WHERE employee_id = ? AND date BETWEEN ? AND ? ORDER BY date').all(emp.id, attendanceFrom(from), to);
+  // Si ingresó dentro del período, solo cuenta desde su fecha de ingreso (ni días de sueldo ni asistencias antes)
+  const startsInside = Boolean(emp.startDate && emp.startDate > from && emp.startDate <= to);
+  const effFrom = startsInside ? emp.startDate : from;
+  const attFrom = startsInside ? emp.startDate : attendanceFrom(from);
+  const attendance = db.prepare('SELECT date, check_in AS checkIn, check_out AS checkOut, hours, source FROM attendance WHERE employee_id = ? AND date BETWEEN ? AND ? ORDER BY date').all(emp.id, attFrom, to);
   const periodDays = payroll.days30(from, to);
-  const daysGiven = opts.days !== undefined && opts.days !== null && opts.days !== '' && Number.isFinite(Number(opts.days)) ? Math.max(0, Math.min(31, Number(opts.days))) : null;
+  const daysSinceStart = startsInside ? payroll.days30(effFrom, to) : null;
+  const maxDays = daysSinceStart !== null ? daysSinceStart : 31;
+  const daysGiven = opts.days !== undefined && opts.days !== null && opts.days !== '' && Number.isFinite(Number(opts.days)) ? Math.max(0, Math.min(maxDays, Number(opts.days))) : null;
   const dayValue = payroll.dayValueOf(emp, Number(emp.hoursPerDay) > 0 ? Number(emp.hoursPerDay) : 8);
   let units, unitAmount = emp.baseAmount, baseTotal, unitLabel = UNIT_LABEL[emp.payMode], daysWorked = null;
   switch (emp.payMode) {
     case 'monthly':
     case 'biweekly': {
       // Sueldo fijo: se paga por días (mes = 30, quincena = 15); con faltas, el administrador escribe los días trabajados
-      daysWorked = daysGiven !== null ? daysGiven : periodDays;
+      daysWorked = daysGiven !== null ? daysGiven : (daysSinceStart !== null ? daysSinceStart : periodDays);
       units = daysWorked; unitAmount = Math.round(dayValue); unitLabel = 'días';
       baseTotal = Math.round(emp.baseAmount * daysWorked / (emp.payMode === 'monthly' ? 30 : 15));
       break;
@@ -367,7 +379,7 @@ function computeSettlement(db, emp, from, to, loanOpts = {}, opts = {}) {
 
   return {
     employee: mapEmp(emp), periodStart: from, periodEnd: to, payMode: emp.payMode, payModeLabel: PAY_MODE_LABEL[emp.payMode], unitLabel,
-    units, unitAmount, baseTotal, periodDays, daysWorked, dayValue: Math.round(dayValue), daysGiven: daysGiven !== null,
+    units, unitAmount, baseTotal, periodDays, daysWorked, startDate: emp.startDate || null, startsInside, daysSinceStart, dayValue: Math.round(dayValue), daysGiven: daysGiven !== null,
     attendance, tipsDirect, tipsShared, sharedDetail, tipsTotal, tipsSeparate, tipsAccrued: acc.total, advances, advancesTotal,
     extras, extrasTotal, allowance, allowanceTotal: allowance.amount, salaryBase, legalDeductions, legalDeductionsTotal: legalDeductions.total, config: cfg,
     novelties: novelties.rows, noveltiesExtras: novelties.extras, noveltiesBonus: novelties.bonus, noveltiesAbsence: novelties.absence, noveltiesDeductions: novelties.deductions,
@@ -386,6 +398,7 @@ router.get('/settlements/preview', ADMIN, (req, res) => {
   if (!emp) return res.status(404).json({ error: 'Colaborador no encontrado' });
   const { from, to } = req.query;
   if (!isDate(from) || !isDate(to) || from > to) return res.status(400).json({ error: 'Período inválido' });
+  if (beforeStart(emp, to)) return res.status(400).json({ error: `${emp.name} ingresó el ${dmy(emp.startDate)}: este período es anterior a su ingreso` });
   res.json(computeSettlement(db, emp, from, to, loanOptsFrom(req.query), calcOptsFrom(req.query)));
 });
 
@@ -405,6 +418,7 @@ router.post('/settlements', ADMIN, (req, res) => {
   if (!emp) return res.status(404).json({ error: 'Colaborador no encontrado' });
   const { from, to } = req.body;
   if (!isDate(from) || !isDate(to) || from > to) return res.status(400).json({ error: 'Período inválido' });
+  if (beforeStart(emp, to)) return res.status(400).json({ error: `${emp.name} ingresó el ${dmy(emp.startDate)}: este período es anterior a su ingreso` });
   const overlap = db.prepare("SELECT id FROM payroll_settlements WHERE employee_id = ? AND NOT (period_end < ? OR period_start > ?)").get(emp.id, from, to);
   if (overlap) return res.status(409).json({ error: 'Ya existe una liquidación que se cruza con ese período para este colaborador' });
   const c = computeSettlement(db, emp, from, to, loanOptsFrom(req.body), calcOptsFrom(req.body));
@@ -471,6 +485,96 @@ router.delete('/settlements/:id', ADMIN, (req, res) => {
   res.json({ success: true });
 });
 
+
+/* ------------------------------------------------------------------ */
+/* Prima de servicios: cálculo del semestre, guardado y pago aparte     */
+/* ------------------------------------------------------------------ */
+const semesterOf = (db, q) => {
+  const t = today(db);
+  const year = Number(q.year) >= 2000 && Number(q.year) <= 2100 ? Number(q.year) : Number(t.slice(0, 4));
+  const semester = Number(q.semester) === 1 || Number(q.semester) === 2 ? Number(q.semester) : (Number(t.slice(5, 7)) <= 6 ? 1 : 2);
+  return { year, semester };
+};
+
+router.get('/prima', ADMIN, (req, res) => {
+  const db = getDb();
+  const { year, semester } = semesterOf(db, req.query);
+  res.json(PRIMA.primaPreview(db, year, semester, mapEmp, EMP_SELECT));
+});
+
+/** Guarda el cálculo (queda pendiente de pago). rows: [{ employeeId, include, salary, allowance, days, unpaidDays, notes }]. Lo ya pagado no se toca. */
+router.put('/prima', ADMIN, (req, res) => {
+  const db = getDb();
+  PRIMA.ensurePrimaTable(db);
+  const { year, semester } = semesterOf(db, req.body || {});
+  const range = PRIMA.semesterRange(year, semester);
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  const int = (v, max) => Math.max(0, Math.min(max, Math.round(Number(v) || 0)));
+  let saved = 0, removed = 0, skipped = 0;
+  db.transaction(() => {
+    for (const r of rows) {
+      const emp = db.prepare(`${EMP_SELECT} WHERE id = ?`).get(Number(r.employeeId));
+      if (!emp) continue;
+      const cur = db.prepare('SELECT id, status FROM payroll_primas WHERE employee_id = ? AND year = ? AND semester = ?').get(emp.id, year, semester);
+      if (cur && cur.status === 'paid') { skipped++; continue; }
+      if (!r.include) { if (cur) { db.prepare('DELETE FROM payroll_primas WHERE id = ?').run(cur.id); removed++; } continue; }
+      const salary = int(r.salary, 100000000), allowance = int(r.allowance, 10000000), days = int(r.days, 180), unpaidDays = int(r.unpaidDays, 180);
+      const amount = PRIMA.primaAmount(salary, allowance, days);
+      const start = emp.startDate && emp.startDate > range.from ? emp.startDate : range.from;
+      const notes = String(r.notes || '').trim().slice(0, 300);
+      if (cur) db.prepare('UPDATE payroll_primas SET period_start = ?, period_end = ?, salary = ?, allowance = ?, days = ?, unpaid_days = ?, amount = ?, notes = ? WHERE id = ?').run(start, range.to, salary, allowance, days, unpaidDays, amount, notes, cur.id);
+      else db.prepare('INSERT INTO payroll_primas (employee_id, year, semester, period_start, period_end, salary, allowance, days, unpaid_days, amount, notes, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(emp.id, year, semester, start, range.to, salary, allowance, days, unpaidDays, amount, notes, req.user?.name || '');
+      saved++;
+    }
+  })();
+  res.json({ saved, removed, skipped, ...PRIMA.primaPreview(db, year, semester, mapEmp, EMP_SELECT) });
+});
+
+router.post('/prima/:id/pay', ADMIN, (req, res) => {
+  const db = getDb();
+  PRIMA.ensurePrimaTable(db);
+  const cur = PRIMA.mapPrima(db.prepare(`${PRIMA.PRIMA_SELECT} WHERE p.id = ?`).get(Number(req.params.id)));
+  if (!cur) return res.status(404).json({ error: 'Prima no encontrada' });
+  if (cur.status === 'paid') return res.status(400).json({ error: 'Esta prima ya está pagada' });
+  if (!(cur.amount > 0)) return res.status(400).json({ error: 'La prima está en cero' });
+  const paymentMethod = ['cash', 'transfer', 'card'].includes(req.body?.paymentMethod) ? req.body.paymentMethod : 'cash';
+  const fromCash = Boolean(req.body?.fromCashRegister) && paymentMethod === 'cash';
+  let cashMovementId = null;
+  if (fromCash) {
+    const r = registerCashWithdrawal(db, cur.amount, `Prima de servicios: ${cur.employeeName}`, req.user?.name);
+    if (r.error) return res.status(400).json({ error: r.error });
+    cashMovementId = r.id;
+  }
+  const cat = db.prepare("SELECT id FROM expense_categories WHERE kind = 'payroll' ORDER BY id LIMIT 1").get() || db.prepare('SELECT id FROM expense_categories ORDER BY id LIMIT 1').get();
+  const t = today(db);
+  let expenseId = null;
+  if (cat) {
+    const info = db.prepare(`INSERT INTO expenses (date, category_id, description, amount, payment_method, status, paid_at, from_cash_register, cash_movement_id, source, reference_id, created_by, notes)
+      VALUES (?, ?, ?, ?, ?, 'paid', ?, ?, ?, 'prima', ?, ?, ?)`)
+      .run(t, cat.id, `Prima de servicios: ${cur.employeeName} (${PRIMA.semesterRange(cur.year, cur.semester).label})`, cur.amount, paymentMethod, now(db), fromCash ? 1 : 0, cashMovementId, cur.id, req.user?.name || '', cur.notes || '');
+    expenseId = Number(info.lastInsertRowid);
+  }
+  db.prepare("UPDATE payroll_primas SET status = 'paid', paid_at = ?, payment_method = ?, from_cash_register = ?, cash_movement_id = ?, expense_id = ? WHERE id = ?")
+    .run(now(db), paymentMethod, fromCash ? 1 : 0, cashMovementId, expenseId, cur.id);
+  emitStaff(req);
+  res.json(PRIMA.mapPrima(db.prepare(`${PRIMA.PRIMA_SELECT} WHERE p.id = ?`).get(cur.id)));
+});
+
+/** Borra la prima guardada; si estaba pagada, se reversa el gasto (y el retiro de caja si el turno sigue abierto). */
+router.delete('/prima/:id', ADMIN, (req, res) => {
+  const db = getDb();
+  PRIMA.ensurePrimaTable(db);
+  const cur = db.prepare('SELECT id, expense_id AS expenseId FROM payroll_primas WHERE id = ?').get(Number(req.params.id));
+  if (!cur) return res.status(404).json({ error: 'Prima no encontrada' });
+  if (cur.expenseId) {
+    const exp = db.prepare('SELECT id, cash_movement_id AS cm FROM expenses WHERE id = ?').get(cur.expenseId);
+    if (exp) { removeCashMovementIfOpen(db, exp.cm); db.prepare('DELETE FROM expense_payments WHERE expense_id = ?').run(exp.id); db.prepare('DELETE FROM expenses WHERE id = ?').run(exp.id); }
+  }
+  db.prepare('DELETE FROM payroll_primas WHERE id = ?').run(cur.id);
+  emitStaff(req);
+  res.json({ success: true });
+});
 
 /* ------------------------------------------------------------------ */
 /* Propinas por colaborador: reparto, saldo, abonos y liquidación       */
@@ -669,6 +773,7 @@ function noveltyInput(db, body, preview = false) {
   const t = PX.NOVELTY_TYPES[type];
   if (!t) return { error: 'Tipo de novedad inválido' };
   const date = isDate(body.date) ? body.date : today(db);
+  if (beforeStart(emp, date)) return { error: beforeStart(emp, date) };
   const quantity = Math.max(0, Number(body.quantity) || 0);
   const cfg = payroll.readConfig(db);
   let task = null;

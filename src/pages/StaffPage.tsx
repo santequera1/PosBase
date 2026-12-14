@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus, Edit2, Trash2, UsersRound, CalendarCheck, HandCoins, PiggyBank, FileSpreadsheet, Search, Banknote, ArrowLeftRight, CreditCard,
-  CheckCircle2, Clock, AlertTriangle, Calculator, Link2, Info, Settings2, ClipboardList, Upload, CalendarDays,
+  CheckCircle2, Clock, AlertTriangle, Calculator, Link2, Info, Settings2, ClipboardList, Upload, CalendarDays, Gift,
 } from 'lucide-react';
 import { TipsAccountPanel, NoveltiesTab, ImportEmployeesModal, LoansPanel } from '@/components/staff/StaffExtras';
 import { EmployeeDetail } from '@/components/staff/EmployeeDetail';
 import { HolidaysTab } from '@/components/staff/HolidaysTab';
+import { PrimaTab } from '@/components/staff/PrimaTab';
 import { downloadXlsx } from '@/lib/xlsx';
 import { openPayslip } from '@/lib/payslip';
 import { api } from '@/lib/api';
@@ -18,7 +19,7 @@ import { NiceSelect } from '@/components/ui/nice-select';
 /* ------------------------------------------------------------------ */
 /* Tipos y constantes                                                   */
 /* ------------------------------------------------------------------ */
-type Tab = 'colaboradores' | 'asistencia' | 'propinas' | 'anticipos' | 'novedades' | 'festivos' | 'liquidaciones';
+type Tab = 'colaboradores' | 'asistencia' | 'propinas' | 'anticipos' | 'novedades' | 'festivos' | 'liquidaciones' | 'prima';
 type PayMode = 'monthly' | 'biweekly' | 'per_shift' | 'per_day' | 'hourly';
 
 interface Employee {
@@ -576,9 +577,11 @@ const SettlementsTab = ({ employees, onChanged }: { employees: Employee[]; onCha
                 {preview.daysWorked !== null && preview.daysWorked !== undefined && (
                   <div className="py-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]" data-days-row>
                     <label className="font-semibold text-brand-dark">Días trabajados en el período</label>
-                    <input type="number" min={0} max={31} step={0.5} value={days === '' ? preview.daysWorked : days} onChange={e => applyDays(e.target.value)} className={cn(INPUT, 'w-20 py-1 font-mono text-xs')} data-days-input />
+                    <input type="number" min={0} max={preview.daysSinceStart ?? 31} step={0.5} value={days === '' ? preview.daysWorked : days} onChange={e => applyDays(e.target.value)} className={cn(INPUT, 'w-20 py-1 font-mono text-xs')} data-days-input />
                     <span className="text-muted-foreground">
-                      {preview.payMode === 'monthly' || preview.payMode === 'biweekly'
+                      {preview.startsInside
+                        ? `Ingresó el ${fmtDate(preview.startDate)}: se pagan los días desde su ingreso (máximo ${preview.daysSinceStart}).`
+                        : preview.payMode === 'monthly' || preview.payMode === 'biweekly'
                         ? `El período tiene ${preview.periodDays} días de salario (${preview.payMode === 'monthly' ? 'mes de 30, quincena de 15' : 'quincena de 15'}). Si faltó, escribe los días que sí trabajó; el 31 no se paga.`
                         : `Asistencias registradas: ${preview.attendance.length}. Si no marcaron asistencia, escribe los días.`}
                     </span>
@@ -736,6 +739,7 @@ const StaffPage = () => {
     { id: 'novedades', label: 'Novedades', icon: ClipboardList, admin: true },
     { id: 'festivos', label: 'Festivos', icon: CalendarDays, admin: true },
     { id: 'liquidaciones', label: 'Liquidaciones', icon: FileSpreadsheet, admin: true },
+    { id: 'prima', label: 'Prima', icon: Gift, admin: true },
   ];
 
   return (
@@ -794,6 +798,7 @@ const StaffPage = () => {
       {tab === 'novedades' && isAdmin && <NoveltiesTab employees={active} />}
       {tab === 'festivos' && isAdmin && <HolidaysTab />}
       {tab === 'liquidaciones' && isAdmin && <SettlementsTab employees={active} onChanged={reloadAll} />}
+      {tab === 'prima' && isAdmin && <PrimaTab />}
     </div>
   );
 };
