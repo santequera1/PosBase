@@ -772,7 +772,8 @@ router.get('/novelties', ADMIN, (req, res) => {
   let sql = `${PX.NOV_SELECT} WHERE 1=1`;
   const params = [];
   if (req.query.employeeId) { sql += ' AND n.employee_id = ?'; params.push(Number(req.query.employeeId)); }
-  if (isDate(req.query.from)) { sql += ' AND n.date >= ?'; params.push(req.query.from); }
+  // carry=1: también las sin liquidar de antes del período (la próxima liquidación las incluye igual)
+  if (isDate(req.query.from)) { sql += req.query.carry === '1' ? ' AND (n.date >= ? OR n.settlement_id IS NULL)' : ' AND n.date >= ?'; params.push(req.query.from); }
   if (isDate(req.query.to)) { sql += ' AND n.date <= ?'; params.push(req.query.to); }
   if (req.query.pending === '1') sql += ' AND n.settlement_id IS NULL';
   sql += ' ORDER BY n.date DESC, n.id DESC LIMIT 500';

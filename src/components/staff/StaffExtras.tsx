@@ -284,7 +284,7 @@ export const NoveltiesTab = ({ employees }: { employees: Array<{ id: number; nam
   const [show, setShow] = useState(false);
   const [tasksVersion, setTasksVersion] = useState(0);
   const [error, setError] = useState('');
-  const load = () => api.getNovelties({ from, to, employeeId: employeeId || undefined, pending: onlyPending ? 1 : undefined }).then(setRows).catch(e => setError(e.message));
+  const load = () => api.getNovelties({ from, to, employeeId: employeeId || undefined, pending: onlyPending ? 1 : undefined, carry: 1 }).then(setRows).catch(e => setError(e.message));
   useEffect(() => { load(); }, [from, to, employeeId, onlyPending]);
   useEffect(() => { api.getNoveltyTypes().then(setTypes).catch(() => {}); }, []);
   const remove = async (n: any) => { if (!window.confirm(`¿Eliminar la novedad "${n.label}" de ${n.employeeName}?`)) return; try { await api.deleteNovelty(n.id); load(); } catch (e: any) { setError(e.message); } };
@@ -301,7 +301,7 @@ export const NoveltiesTab = ({ employees }: { employees: Array<{ id: number; nam
         <button onClick={() => setShow(true)} data-novelty-new className="ml-auto px-4 py-2 rounded-lg gradient-primary text-primary-foreground text-xs font-semibold flex items-center gap-1.5 shadow-fab"><Plus size={14} /> Nueva novedad</button>
       </div>
       <TasksManager onChanged={() => setTasksVersion(v => v + 1)} />
-      <p className="text-[11px] text-muted-foreground flex gap-1"><Info size={12} className="shrink-0 mt-0.5" /> Las novedades del período se suman o restan solas al calcular la liquidación del colaborador: festivos y dominicales trabajados (recargo de ley: 90 % desde julio de 2026), horas extra, bonificaciones, comisiones, incapacidades, vacaciones, faltas, licencias, préstamos y descuentos autorizados.</p>
+      <p className="text-[11px] text-muted-foreground flex gap-1"><Info size={12} className="shrink-0 mt-0.5" /> Las novedades del período se suman o restan solas al calcular la liquidación del colaborador: festivos y dominicales trabajados (recargo de ley: 90 % desde julio de 2026), horas extra, bonificaciones, comisiones, incapacidades, vacaciones, faltas, licencias, préstamos y descuentos autorizados. Las que quedaron sin liquidar de fechas anteriores también aparecen aquí (marcadas «De un período anterior») y entran en la próxima liquidación.</p>
       <div className="grid grid-cols-2 gap-3">
         <KpiCard label="Suman al pago" value={formatPrice(totalPlus)} />
         <KpiCard label="Restan del pago" value={formatPrice(totalMinus)} />
@@ -326,6 +326,7 @@ export const NoveltiesTab = ({ employees }: { employees: Array<{ id: number; nam
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-0.5">
                     <span className={cn('text-[10px] px-2 py-0.5 rounded-full font-semibold', n.settlementId ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800')} title={n.settlementId ? 'Ya se incluyó en una liquidación' : 'Se incluye sola en la próxima liquidación'}>{st}</span>
                     <span className="text-[11px] text-muted-foreground">{extra}</span>
+                    {!n.settlementId && n.date < from && <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold bg-orange-100 text-orange-800" data-novelty-carried title="Es de una fecha anterior y no entró en ninguna liquidación: se incluye en la próxima. Si ya se pagó o descontó por fuera, elimínala.">De un período anterior</span>}
                   </div>
                 </div>
                 {!n.settlementId && <button onClick={() => remove(n)} className="p-1.5 -mr-1.5 text-muted-foreground hover:text-red-600" title="Eliminar"><Trash2 size={14} /></button>}
