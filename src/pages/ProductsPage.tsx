@@ -499,7 +499,7 @@ const ProductsPage = ({ showAll = false }: { showAll?: boolean }) => {
                 <div className="md:border-l md:border-brand-primary/10 md:pl-6" data-product-recipe-panel>
                   <h3 className="font-bold text-sm text-brand-primary mb-1">Ingredientes (receta)</h3>
                   <p className="text-[11px] text-brand-muted mb-2">Lo que lleva una unidad de este producto. Al venderlo se descuenta del inventario y su costo queda como costo del producto.</p>
-                  <RecipePanel product={{ id: editingId, name: formData.name, price: Number(formData.price) || 0 }} onSaved={(r: any) => setFormData(f => ({ ...f, cost: String(r?.recipeCost ?? f.cost) }))} />
+                  <RecipePanel product={{ id: editingId, name: formData.name, price: Number(formData.price) || 0, categoryId: Number(formData.categoryId) || undefined }} onSaved={(r: any) => setFormData(f => ({ ...f, cost: String(r?.recipeCost ?? f.cost) }))} />
                 </div>
               )}
               </div>

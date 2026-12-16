@@ -5,7 +5,7 @@ import { toast } from 'sonner';
 import { api, type PurchaseDoc, type SupplierInvoice } from '@/lib/api';
 import { InvoiceUpload } from '@/components/common/InvoiceUpload';
 import { useStore } from '@/store/useStore';
-import { useSedeMenu, useSedeIngredients } from '@/lib/sedeMenu';
+import { useSedeMenu, useSedeIngredients, useIngredientChoices, useProductSede } from '@/lib/sedeMenu';
 import { formatPrice, getColombiaTodayStr } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { canDo } from '@/lib/permissions';
@@ -95,7 +95,14 @@ export const IngredientsTab = ({ showAll = false }: { showAll?: boolean }) => {
   );
 };
 
-const IngredientForm = ({ ingredient, categories, prep = false, onClose, onSaved }: { ingredient: any | null; categories: string[]; prep?: boolean; onClose: () => void; onSaved: (i: any) => void }) => {
+/** "Ver también los de otras sedes" en las listas de ingredientes de recetas, preparaciones y compras. */
+const AllSedesToggle = ({ checked, onChange, count }: { checked: boolean; onChange: (v: boolean) => void; count: number }) => (
+  <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer" data-ing-all-sedes>
+    <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} /> Ver también los de otras sedes ({count})
+  </label>
+);
+
+const IngredientForm = ({ ingredient, categories, prep = false, branchId, onClose, onSaved }: { ingredient: any | null; categories: string[]; prep?: boolean; branchId?: number; onClose: () => void; onSaved: (i: any) => void }) => {
   const [suppliers, setSuppliers] = useState<any[]>([]);
   // Preparación: su costo sale de la receta y no lleva stock propio (se descuentan sus ingredientes)
   const isPrep = prep || Boolean(ingredient?.isPrep);
@@ -109,7 +116,8 @@ const IngredientForm = ({ ingredient, categories, prep = false, onClose, onSaved
   const save = async () => {
     try {
       const body = { ...f, cost: Number(f.cost) || 0, wastePct: Number(f.wastePct) || 0, minStock: Number(f.minStock) || 0, stock: Number(f.stock) || 0, supplierId: Number(f.supplierId) || null };
-      const r = ingredient ? await api.updateIngredient(ingredient.id, body) : await api.addIngredient(body);
+      // branchId: creado desde la receta de un producto, queda en la sede de ese producto
+      const r = ingredient ? await api.updateIngredient(ingredient.id, body) : await api.addIngredient(branchId ? { ...body, branchId } : body);
       toast.success(ingredient ? 'Ingrediente actualizado' : 'Ingrediente creado'); onSaved(r);
     } catch (e: any) { toast.error(e.message); }
   };
@@ -234,14 +242,17 @@ const PrepEditor = ({ ingredient, components, onClose, onSaved }: { ingredient: 
   const toLine = (c: any) => { const u = defaultRecipeUnit(c.unit || 'unid'); return { ingredientId: c.componentId, quantity: cleanNum(Number(c.quantity) / unitFactor(u, c.unit || u)), unit: u }; };
   const [items, setItems] = useState<Array<{ ingredientId: number; quantity: string; unit: string }>>(() => (components?.items || []).map(toLine));
   const [busy, setBusy] = useState(false);
+  // Solo los ingredientes de la sede de la preparación (la de la heladería no ofrece los del restaurante)
+  const [allSedes, setAllSedes] = useState(false);
+  const choices = useIngredientChoices(ings, Number(ingredient.branchId) || 1, items.map(l => l.ingredientId), allSedes);
   const setItem = (k: number, p: any) => setItems(xs => xs.map((x, i) => (i === k ? { ...x, ...p } : x)));
   const baseQty = (l: { ingredientId: number; quantity: string; unit: string }) => { const i = ings.find(x => x.id === l.ingredientId); return i ? toBaseQty(Number(l.quantity || 0), l.unit || i.unit, i.unit) : 0; };
   const lineCost = (l: { ingredientId: number; quantity: string; unit: string }) => { const i = ings.find(x => x.id === l.ingredientId); return i ? baseQty(l) * i.cost * (1 + (i.wastePct || 0) / 100) : 0; };
   const ingGroups = useMemo(() => {
     const byCat = new Map<string, any[]>();
-    [...ings].filter(i => i.id !== ingredient.id).sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' })).forEach(i => { const c = i.category || 'Sin categoría'; byCat.set(c, [...(byCat.get(c) || []), i]); });
+    [...choices.list].filter(i => i.id !== ingredient.id).sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' })).forEach(i => { const c = i.category || 'Sin categoría'; byCat.set(c, [...(byCat.get(c) || []), i]); });
     return [...byCat.entries()].sort((a, b) => a[0].localeCompare(b[0], 'es', { sensitivity: 'base' }));
-  }, [ings, ingredient.id]);
+  }, [choices.list, ingredient.id]);
   const pick = (k: number, id: number) => { const i = ings.find(x => x.id === id); setItem(k, { ingredientId: id, unit: defaultRecipeUnit(i?.unit || 'unid'), quantity: '' }); };
   const batchCost = items.reduce((a, l) => a + lineCost(l), 0);
   const yieldBase = toBaseQty(Number(yQty) || 0, yUnit, base);
@@ -285,7 +296,8 @@ const PrepEditor = ({ ingredient, components, onClose, onSaved }: { ingredient: 
             </div>
           );
         })}
-        <div className="px-3 py-2 border-t border-border"><button onClick={() => setItems(xs => [...xs, { ingredientId: 0, quantity: '', unit: '' }])} className="text-xs font-semibold text-brand-primary flex items-center gap-1" data-prep-add><Plus size={12} /> Agregar ingrediente</button></div>
+        <div className="px-3 py-2 border-t border-border flex flex-wrap items-center gap-3"><button onClick={() => setItems(xs => [...xs, { ingredientId: 0, quantity: '', unit: '' }])} className="text-xs font-semibold text-brand-primary flex items-center gap-1" data-prep-add><Plus size={12} /> Agregar ingrediente</button>
+          {choices.others > 0 && <AllSedesToggle checked={allSedes} onChange={setAllSedes} count={choices.others} />}</div>
       </div>
       <div className="grid sm:grid-cols-3 gap-2 items-end">
         <div><label className={LABEL}>Una tanda rinde *</label>
@@ -383,6 +395,10 @@ export const PurchaseModal = ({ preset, onClose, onSaved }: { preset?: any; onCl
   const [updateCost, setUpdateCost] = useState(true);
   const [lines, setLines] = useState<any[]>([{ ingredientId: preset?.id || 0, quantity: '', totalCost: '' }]);
   const [busy, setBusy] = useState(false);
+  // En otra sede (la heladería) la lista ofrece solo sus ingredientes; en la principal, todos (como Inventario)
+  const branchId = useStore(s => s.branchId) || 1;
+  const [allSedes, setAllSedes] = useState(false);
+  const choices = useIngredientChoices(ings, branchId, lines.map(l => Number(l.ingredientId) || 0), allSedes || branchId === 1);
   // Factura adjunta; si es la electrónica, sus datos leídos llenan proveedor, fecha, número y líneas
   const [doc, setDoc] = useState<PurchaseDoc | null>(null);
   const [invoice, setInvoice] = useState<SupplierInvoice | null>(null);
@@ -469,7 +485,7 @@ Revisa las cantidades: si solo quieres corregir el stock, usa "Ajustar" en el in
             <div key={k} className={cn(l.src && 'rounded-xl border border-border p-2')} data-purchase-line={k}>
             {l.src && <p className="text-[11px] mb-1.5 flex flex-wrap gap-x-2"><span className="font-semibold text-brand-dark">📄 {l.src.description}</span><span className="text-muted-foreground">factura: {fmtQty(l.src.quantity)} {UNIT_CODES[l.src.unitCode] || l.src.unitCode || 'unid.'} · {formatPrice(l.src.total)}</span>{l.src.suggestion?.remembered && <span className="text-emerald-700">· asociado antes</span>}</p>}
             <div className="grid grid-cols-[1fr_90px_110px_28px] gap-2 items-end">
-              <div><label className={LABEL}>Ingrediente</label><NiceSelect value={String(l.ingredientId || 0)} onChange={e => setLine(k, { ingredientId: Number(e.target.value), ...(l.src && l.quantity === '' ? { quantity: String(l.src.quantity) } : {}) })} className={INPUT} data-purchase-ing={k}><option value="0">{l.src ? 'No va al inventario' : 'Elige…'}</option>{ings.map(i => <option key={i.id} value={String(i.id)}>{i.name} ({unitLabel(i.unit)})</option>)}</NiceSelect></div>
+              <div><label className={LABEL}>Ingrediente</label><NiceSelect value={String(l.ingredientId || 0)} onChange={e => setLine(k, { ingredientId: Number(e.target.value), ...(l.src && l.quantity === '' ? { quantity: String(l.src.quantity) } : {}) })} className={INPUT} data-purchase-ing={k}><option value="0">{l.src ? 'No va al inventario' : 'Elige…'}</option>{choices.list.map(i => <option key={i.id} value={String(i.id)}>{i.name} ({unitLabel(i.unit)})</option>)}</NiceSelect></div>
               <div><label className={LABEL}>Cantidad{ing ? ` (${unitLabel(ing.unit)})` : ''}</label><input type="number" min={0} value={l.quantity} onChange={e => setLine(k, { quantity: e.target.value })} className={cn(INPUT, 'font-mono')} data-purchase-qty={k} /></div>
               <div><label className={LABEL}>Valor total</label><input type="number" min={0} value={l.totalCost} onChange={e => setLine(k, { totalCost: e.target.value })} placeholder={ing && Number(l.quantity) ? String(Math.round(ing.cost * Number(l.quantity))) : ''} className={cn(INPUT, 'font-mono')} data-purchase-total={k} />{ing && Number(l.totalCost) > 0 && Number(l.quantity) > 0 && <span className="text-[10px] text-muted-foreground">{formatPrice(Math.round(unit))} / {unitLabel(ing.unit)}</span>}</div>
               <button onClick={() => setLines(ls => ls.filter((_, i) => i !== k))} disabled={lines.length === 1} className="h-9 text-muted-foreground disabled:opacity-30" title="Quitar"><X size={15} /></button>
@@ -478,7 +494,8 @@ Revisa las cantidades: si solo quieres corregir el stock, usa "Ajustar" en el in
             </div>
           );
         })}
-        <button onClick={() => setLines(ls => [...ls, { ingredientId: 0, quantity: '', totalCost: '' }])} className="text-xs font-semibold text-brand-primary flex items-center gap-1"><Plus size={12} /> Otro ingrediente</button>
+        <div className="flex flex-wrap items-center gap-3"><button onClick={() => setLines(ls => [...ls, { ingredientId: 0, quantity: '', totalCost: '' }])} className="text-xs font-semibold text-brand-primary flex items-center gap-1"><Plus size={12} /> Otro ingrediente</button>
+          {branchId !== 1 && choices.others > 0 && <AllSedesToggle checked={allSedes} onChange={setAllSedes} count={choices.others} />}</div>
         {outside.length > 0 && <p className="text-[11px] text-muted-foreground" data-invoice-outside>{outside.length} producto(s) de la factura no entran al inventario ({outside.map(l => l.src.description).slice(0, 3).join(', ')}{outside.length > 3 ? '…' : ''}). El gasto sí queda por el total de la factura.</p>}
       </div>
       <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={updateCost} onChange={e => setUpdateCost(e.target.checked)} /> Actualizar el costo de cada ingrediente con el de esta compra (recalcula el costo de los productos)</label>
@@ -649,10 +666,18 @@ export const RecipesTab = ({ showAll = false }: { showAll?: boolean }) => {
 };
 
 /** Ingredientes de un producto con su costo, ganancia y margen. Se usa en Recetas y costos y dentro del formulario del producto. */
-export const RecipePanel = ({ product, others: othersProp, onSaved }: { product: { id: number; name: string; price: number }; others?: any[]; onSaved?: () => void }) => {
+export const RecipePanel = ({ product, others: othersProp, onSaved }: { product: { id: number; name: string; price: number; categoryId?: number }; others?: any[]; onSaved?: () => void }) => {
   const [othersLoaded, setOthersLoaded] = useState<any[]>([]);
   useEffect(() => { if (!othersProp) api.getRecipes().then(rs => setOthersLoaded(rs.filter(r => r.hasRecipe && r.id !== product.id))).catch(() => {}); }, [product.id, othersProp]);
-  const others = othersProp || othersLoaded;
+  const storeCategoryId = useStore(s => s.products.find(p => p.id === product.id)?.categoryId);
+  // Sede del producto (por su categoría): la receta de una malteada ofrece los ingredientes de la heladería, la de una
+  // hamburguesa los del restaurante. "Ver también los de otras sedes" muestra todos.
+  const sede = useProductSede(product.categoryId ?? storeCategoryId);
+  const categoryBranch = useStore(s => s.categoryBranch);
+  const multiSede = useStore(s => s.branches.length > 1);
+  const [allSedes, setAllSedes] = useState(false);
+  const allOthers = othersProp || othersLoaded;
+  const others = useMemo(() => (multiSede && !allSedes ? allOthers.filter(o => o.categoryId === undefined || (Number(categoryBranch[o.categoryId] ?? 1) || 1) === sede) : allOthers), [allOthers, multiSede, allSedes, categoryBranch, sede]);
   const user = useStore(s => s.user);
   const canEdit = canDo(user, 'edit_menu');
   const [ings, setIngs] = useState<any[]>([]);
@@ -661,6 +686,7 @@ export const RecipePanel = ({ product, others: othersProp, onSaved }: { product:
   const [target, setTarget] = useState('65');
   const [newIng, setNewIng] = useState(false);
   const [busy, setBusy] = useState(false);
+  const choices = useIngredientChoices(ings, sede, items.map(l => l.ingredientId), allSedes);
   const loadIngs = () => api.getIngredients().then(setIngs).catch(() => {});
   // Cantidad guardada (en la unidad del ingrediente) a como se muestra: 0,09 kg se ve como 90 g
   const toLine = (i: any) => { const u = defaultRecipeUnit(i.unit || 'unid'); return { ingredientId: i.ingredientId, quantity: cleanNum(Number(i.quantity) / unitFactor(u, i.unit || u)), unit: u }; };
@@ -673,9 +699,9 @@ export const RecipePanel = ({ product, others: othersProp, onSaved }: { product:
   // Selector ordenado: por categoría y por nombre
   const ingGroups = useMemo(() => {
     const byCat = new Map<string, any[]>();
-    [...ings].sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' })).forEach(i => { const c = i.category || 'Sin categoría'; byCat.set(c, [...(byCat.get(c) || []), i]); });
+    [...choices.list].sort((a, b) => a.name.localeCompare(b.name, 'es', { sensitivity: 'base' })).forEach(i => { const c = i.category || 'Sin categoría'; byCat.set(c, [...(byCat.get(c) || []), i]); });
     return [...byCat.entries()].sort((a, b) => a[0].localeCompare(b[0], 'es', { sensitivity: 'base' }));
-  }, [ings]);
+  }, [choices.list]);
   const pickIngredient = (k: number, id: number) => { const i = ings.find(x => x.id === id); setItem(k, { ingredientId: id, unit: defaultRecipeUnit(i?.unit || 'unid'), quantity: i && defaultRecipeUnit(i.unit) === 'unid' ? '1' : '' }); };
   const cost = Math.round(items.reduce((a, l) => a + lineCost(l), 0));
   const profit = product.price - cost;
@@ -731,6 +757,7 @@ export const RecipePanel = ({ product, others: othersProp, onSaved }: { product:
           );
         })}
         {canEdit && <div className="px-3 py-2 border-t border-border flex flex-wrap items-center gap-3"><button onClick={() => setItems(xs => [...xs, { ingredientId: 0, quantity: '', unit: '' }])} className="text-xs font-semibold text-brand-primary flex items-center gap-1" data-recipe-add><Plus size={12} /> Agregar ingrediente</button><button onClick={() => setNewIng(true)} className="text-xs font-semibold text-muted-foreground">Crear ingrediente nuevo</button>
+          {choices.others > 0 && <AllSedesToggle checked={allSedes} onChange={setAllSedes} count={choices.others} />}
           {others.length > 0 && <div className="ml-auto flex items-center gap-1.5 text-xs"><span className="text-muted-foreground">Copiar receta de</span><NiceSelect value="0" onChange={e => copyFrom(Number(e.target.value))} className="text-xs py-1" data-recipe-copy><option value="0">otro producto…</option>{others.map(o => <option key={o.id} value={String(o.id)}>{o.name}</option>)}</NiceSelect></div>}</div>}
       </div>
       <div className="flex flex-wrap items-center gap-2 text-xs bg-brand-card rounded-lg px-3 py-2">
@@ -738,7 +765,7 @@ export const RecipePanel = ({ product, others: othersProp, onSaved }: { product:
       </div>
       <p className="text-[11px] text-muted-foreground">La merma de cada ingrediente ya está incluida en el costo. Al vender, el inventario descuenta estas cantidades por cada unidad.</p>
       {canEdit && <button onClick={save} disabled={busy} className="w-full py-2.5 rounded-xl gradient-primary text-primary-foreground text-sm font-bold disabled:opacity-40" data-recipe-save><ChefHat size={14} className="inline mr-1" /> Guardar receta</button>}
-      {newIng && <IngredientForm ingredient={null} categories={[...new Set(ings.map(i => i.category))]} onClose={() => setNewIng(false)} onSaved={i => { setNewIng(false); loadIngs().then(() => setItems(xs => [...xs, { ingredientId: i.id, quantity: '', unit: defaultRecipeUnit(i.unit || 'unid') }])); }} />}
+      {newIng && <IngredientForm ingredient={null} categories={[...new Set(choices.list.map(i => i.category))]} branchId={multiSede ? sede : undefined} onClose={() => setNewIng(false)} onSaved={i => { setNewIng(false); loadIngs().then(() => setItems(xs => [...xs, { ingredientId: i.id, quantity: '', unit: defaultRecipeUnit(i.unit || 'unid') }])); }} />}
     </div>
   );
 };

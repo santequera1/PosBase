@@ -34,6 +34,13 @@ function ingredientPayload(b, cur = {}) {
 function sedeOf(db, req) {
   try { const id = Number(req.branchId || 0); return id && id !== 1 && db.prepare('SELECT COUNT(*) AS c FROM branches').get().c > 1 ? id : null; } catch { return null; }
 }
+// Creado desde la receta de un producto: queda en la sede de ese producto (body.branchId), aunque se esté en otra
+function sedeForNew(db, req) {
+  const b = Number(req.body && req.body.branchId);
+  if (b === 1) return null;
+  try { if (b > 1 && db.prepare('SELECT id FROM branches WHERE id = ?').get(b)) return b; } catch { /* sin sedes */ }
+  return sedeOf(db, req);
+}
 
 router.get('/ingredients', READ, (req, res) => {
   const db = getDb();
@@ -58,7 +65,7 @@ router.post('/ingredients', EDIT, (req, res) => {
   if (p.name.length < 2) return res.status(400).json({ error: 'Ponle un nombre al ingrediente' });
   if (db.prepare('SELECT id FROM ingredients WHERE LOWER(name) = LOWER(?) AND active = 1').get(p.name)) return res.status(409).json({ error: 'Ya existe un ingrediente con ese nombre' });
   const info = db.prepare('INSERT INTO ingredients (name, category, unit, cost, waste_pct, min_stock, track_stock, supplier_id, notes, active, branch_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)')
-    .run(p.name, p.category, p.unit, p.cost, p.wastePct, p.minStock, p.trackStock ? 1 : 0, p.supplierId, p.notes, sedeOf(db, req));
+    .run(p.name, p.category, p.unit, p.cost, p.wastePct, p.minStock, p.trackStock ? 1 : 0, p.supplierId, p.notes, sedeForNew(db, req));
   const id = Number(info.lastInsertRowid);
   const initial = num(req.body.stock, 0);
   if (initial > 0) INV.move(db, id, initial, 'inicial', { unitCost: p.cost, totalCost: Math.round(initial * p.cost), user: req.user?.name });
