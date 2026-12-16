@@ -92,7 +92,12 @@ async function call(db, cfg, method, path, body, retry = true) {
   const text = await r.text();
   let j = {}; try { j = text ? JSON.parse(text) : {}; } catch { j = { raw: text.slice(0, 500) }; }
   if (!r.ok) {
-    const detail = j.message || j.error || (j.errors ? JSON.stringify(j.errors).slice(0, 400) : '') || j.raw || `HTTP ${r.status}`;
+    // "Error de validación" solo no dice qué falló: se agrega el detalle por campo que manda Factus
+    const errs = j.errors || (j.data && j.data.errors);
+    const flat = !errs ? '' : typeof errs === 'string' ? errs
+      : Array.isArray(errs) ? errs.map(x => (typeof x === 'string' ? x : JSON.stringify(x))).join('; ')
+      : Object.entries(errs).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(', ') : typeof v === 'string' ? v : JSON.stringify(v)}`).join('; ');
+    const detail = [j.message || j.error, flat].filter(Boolean).join(' · ').slice(0, 450) || j.raw || `HTTP ${r.status}`;
     const err = new Error(`Factus (${r.status}): ${detail}`); err.status = r.status; err.payload = j; throw err;
   }
   return j;
@@ -258,8 +263,23 @@ function buildBillV2(db, order, items, cfg) {
     taxes: [taxed && !l.is_excluded ? { code: taxCode, rate: rate.toFixed(2) } : { code: '01', rate: '0.00', is_excluded: true }],
   }));
   // Total como lo calcula Factus (por línea, a 2 decimales)
-  const computed = lines.reduce((a, l) => { const base = round2(Number(l.price) * Number(l.quantity) * (1 - Number(l.discount_rate) / 100)); return a + base + round2(base * Number(l.taxes[0].rate) / 100); }, 0);
+  const lineTotal = l => { const base = round2(Number(l.price) * Number(l.quantity) * (1 - Number(l.discount_rate) / 100)); return base + round2(base * Number(l.taxes[0].rate) / 100); };
+  const sumLines = () => lines.reduce((a, l) => a + lineTotal(l), 0);
   const charged = Math.max(0, (order.total || 0));
+  // Descuento: la tasa va con 2 decimales y en una cuenta grande eso deja decenas de pesos de diferencia con lo cobrado
+  // (WB-6071: 16 líneas al 10,68 % daban −17,66 y Factus la rechazó). Se corrige la tasa de las líneas más grandes, de a
+  // 0,01 %, hasta quedar a menos de un peso; lo que sobre va como redondeo.
+  if ((order.discount || 0) > 0) {
+    const big = lines.filter(l => Number(l.discount_rate) > 0).sort((a, b) => Number(b.price) * Number(b.quantity) - Number(a.price) * Number(a.quantity));
+    for (const l of big) {
+      const gap = charged - sumLines();
+      if (Math.abs(gap) < 1) break;
+      const step = Number(l.price) * Number(l.quantity) * (1 + Number(l.taxes[0].rate) / 100) / 10000; // pesos por 0,01 %
+      const k = step > 0 ? Math.round(-gap / step) : 0;
+      if (k) l.discount_rate = Math.min(100, Math.max(0, Number(l.discount_rate) + k * 0.01)).toFixed(2);
+    }
+  }
+  const computed = sumLines();
   const diff = round2(charged - computed);
   const total = Math.abs(diff) <= 500 ? charged : round2(computed);
   const credit = order.payment_status !== 'paid' || order.payment_method === 'credit';
