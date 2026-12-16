@@ -1,4 +1,4 @@
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useDeferredValue, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   Search, Phone, MapPin, Plus, Edit2, Trash2, X, LayoutGrid,
@@ -14,27 +14,22 @@ import { NiceSelect } from '@/components/ui/nice-select';
 type ViewMode = 'table' | 'cards';
 type FilterTab = 'all' | 'frequent' | 'companies' | 'new';
 
+/** Cuántos clientes se dibujan de una vez: con más de mil (Wonka's) dibujarlos todos traba los equipos lentos. */
+const PAGE = 100;
+
 const CustomersPage = () => {
   const navigate = useNavigate();
-  const { customers, addCustomer, updateCustomer, deleteCustomer } = useStore();
+  // Solo los clientes: si la página leyera toda la tienda, cada pedido nuevo (llegan por socket) la redibujaría entera
+  const customers = useStore(s => s.customers);
+  const deleteCustomer = useStore(s => s.deleteCustomer);
 
   const [search, setSearch] = useState('');
+  const deferredSearch = useDeferredValue(search);
   const [activeTab, setActiveTab] = useState<FilterTab>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('table');
-  const [showModal, setShowModal] = useState(false);
-  const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
-
-  // Form states
-  const [formIsCompany, setFormIsCompany] = useState(false);
-  const [formName, setFormName] = useState('');
-  const [formDocType, setFormDocType] = useState('CC');
-  const [formDocumentId, setFormDocumentId] = useState('');
-  const [formEmail, setFormEmail] = useState('');
-  const [formPhone, setFormPhone] = useState('');
-  const [formAddress, setFormAddress] = useState('');
-  const [formNotes, setFormNotes] = useState('');
-  const [formRut, setFormRut] = useState({ city: '', state: '', postalCode: '', ciiu: '', dv: '', ivaResponsible: false, creditDays: '' });
-  const [showRut, setShowRut] = useState(false);
+  const [limit, setLimit] = useState(PAGE);
+  // El formulario vive en su propio componente: escribir en él no redibuja la lista
+  const [modal, setModal] = useState<{ customer: Customer | null } | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<number | null>(null);
 
   // Computed KPIs
@@ -50,9 +45,10 @@ const CustomersPage = () => {
 
   // Filtering
   const filtered = useMemo(() => {
+    const q = deferredSearch.toLowerCase();
     return customers.filter(c => {
-      const matchesSearch = !search ||
-        `${c.name} ${c.phone} ${c.documentId || ''} ${c.email || ''}`.toLowerCase().includes(search.toLowerCase());
+      const matchesSearch = !q ||
+        `${c.name} ${c.phone} ${c.documentId || ''} ${c.email || ''}`.toLowerCase().includes(q);
 
       if (!matchesSearch) return false;
 
@@ -62,62 +58,15 @@ const CustomersPage = () => {
 
       return true;
     });
-  }, [customers, search, activeTab]);
+  }, [customers, deferredSearch, activeTab]);
+  useEffect(() => { setLimit(PAGE); }, [deferredSearch, activeTab]);
+  const shown = useMemo(() => filtered.slice(0, limit), [filtered, limit]);
 
-  const openAdd = () => {
-    setEditingCustomer(null);
-    setFormIsCompany(false);
-    setFormName('');
-    setFormDocType('CC');
-    setFormDocumentId('');
-    setFormEmail('');
-    setFormPhone('');
-    setFormAddress('');
-    setFormNotes('');
-    setFormRut({ city: '', state: '', postalCode: '', ciiu: '', dv: '', ivaResponsible: false, creditDays: '' });
-    setShowModal(true);
-  };
+  const openAdd = () => setModal({ customer: null });
 
   const openEdit = (c: Customer, e: React.MouseEvent) => {
     e.stopPropagation();
-    setEditingCustomer(c);
-    setFormIsCompany(Boolean(c.isCompany));
-    setFormName(c.name || '');
-    setFormDocType(c.isCompany ? 'NIT' : 'CC');
-    setFormDocumentId(c.documentId === '222222222222' ? '' : (c.documentId || ''));
-    setFormEmail(c.email || '');
-    setFormPhone(c.phone || '');
-    setFormAddress(c.address || '');
-    setFormNotes(c.notes || '');
-    setFormRut({ city: c.city || '', state: c.state || '', postalCode: c.postalCode || '', ciiu: c.ciiu || '', dv: c.dv || '', ivaResponsible: Boolean(c.ivaResponsible), creditDays: c.creditDays ? String(c.creditDays) : '' });
-    setShowRut(Boolean(c.city || c.ciiu || c.creditDays));
-    setShowModal(true);
-  };
-
-  const handleSave = () => {
-    if (!formName.trim() || !formPhone.trim()) return;
-
-    const doc = formDocumentId.trim() || '222222222222';
-    const payload = {
-      name: formName.trim(),
-      documentId: doc,
-      email: formEmail.trim(),
-      phone: formPhone.trim(),
-      address: formAddress.trim(),
-      notes: formNotes.trim(),
-      isCompany: formIsCompany,
-      docType: formDocumentId.trim() ? formDocType : '',
-      personType: formIsCompany ? 'juridica' : 'natural',
-      city: formRut.city.trim(), state: formRut.state.trim(), postalCode: formRut.postalCode.trim(), ciiu: formRut.ciiu.trim(), dv: formRut.dv.trim(),
-      ivaResponsible: formRut.ivaResponsible, creditDays: Number(formRut.creditDays) || 0,
-    };
-
-    if (editingCustomer) {
-      updateCustomer(editingCustomer.id, payload);
-    } else {
-      addCustomer(payload);
-    }
-    setShowModal(false);
+    setModal({ customer: c });
   };
 
   const handleDelete = (id: number, e: React.MouseEvent) => {
@@ -315,7 +264,7 @@ const CustomersPage = () => {
                     </td>
                   </tr>
                 ) : (
-                  filtered.map(c => {
+                  shown.map(c => {
                     const isCompany = c.isCompany || (c.documentId && c.documentId.length >= 9 && c.documentId !== '222222222222');
                     const isVIP = c.tag === 'frequent' || c.totalOrders > 5;
                     const cleanPhone = c.phone ? c.phone.replace(/\D/g, '') : '';
@@ -458,14 +407,14 @@ const CustomersPage = () => {
           </div>
 
           <div className="p-3 bg-gray-50 border-t border-gray-100 flex items-center justify-between text-xs text-gray-500">
-            <span>Mostrando {filtered.length} de {customers.length} cliente(s)</span>
+            <span>Mostrando {shown.length} de {filtered.length}{filtered.length !== customers.length ? ` (de ${customers.length} en total)` : ''} cliente(s)</span>
             <span>Volumen Total Registrado: <strong>{formatPrice(stats.totalRevenue)}</strong></span>
           </div>
         </div>
       ) : (
         /* Cards View */
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-3.5">
-          {filtered.map(c => {
+          {shown.map(c => {
             const isCompany = c.isCompany || (c.documentId && c.documentId.length >= 9 && c.documentId !== '222222222222');
             const isVIP = c.tag === 'frequent' || c.totalOrders > 5;
             const cleanPhone = c.phone ? c.phone.replace(/\D/g, '') : '';
@@ -570,190 +519,242 @@ const CustomersPage = () => {
         </div>
       )}
 
-      {/* Modern Modal Add / Edit Customer */}
+      {filtered.length > shown.length && (
+        <button onClick={() => setLimit(l => l + PAGE * 2)} className="w-full py-2.5 rounded-xl border border-brand-primary/20 bg-white text-xs font-semibold text-brand-primary hover:bg-brand-card" data-customers-more>
+          Ver más clientes ({filtered.length - shown.length} restantes) · o búscalo por nombre, teléfono o NIT
+        </button>
+      )}
+
       <AnimatePresence>
-        {showModal && (
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 !m-0 bg-black/60 backdrop-blur-xs z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
-            onClick={() => setShowModal(false)}
-          >
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white rounded-2xl w-full max-w-lg p-6 shadow-2xl border border-gray-100 my-8 text-left"
-              onClick={e => e.stopPropagation()}
-            >
-              {/* Modal Header */}
-              <div className="flex items-center justify-between pb-4 mb-4 border-b border-gray-100">
-                <div>
-                  <h2 className="font-bold text-lg text-brand-dark">
-                    {editingCustomer ? 'Editar Ficha del Cliente' : 'Nuevo Cliente & Facturación'}
-                  </h2>
-                  <p className="text-xs text-gray-400">Datos personales y fiscales para emisión de comprobantes</p>
-                </div>
-                <button
-                  onClick={() => setShowModal(false)}
-                  className="w-8 h-8 rounded-xl bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 transition-colors"
-                >
-                  <X size={16} />
-                </button>
-              </div>
-
-              {/* Company / Natural Person Switcher */}
-              <div className="grid grid-cols-2 gap-2 p-1 bg-gray-100 rounded-xl mb-4 text-xs font-semibold">
-                <button
-                  type="button"
-                  onClick={() => setFormIsCompany(false)}
-                  className={cn(
-                    'py-2 rounded-lg flex items-center justify-center gap-1.5 transition-all',
-                    !formIsCompany ? 'bg-white text-brand-dark shadow-xs' : 'text-gray-500 hover:text-gray-800'
-                  )}
-                >
-                  <User size={14} /> Persona Natural
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFormIsCompany(true)}
-                  className={cn(
-                    'py-2 rounded-lg flex items-center justify-center gap-1.5 transition-all',
-                    formIsCompany ? 'bg-white text-brand-dark shadow-xs' : 'text-gray-500 hover:text-gray-800'
-                  )}
-                >
-                  <Building2 size={14} /> Empresa (NIT)
-                </button>
-              </div>
-
-              <div className="space-y-3.5 text-xs">
-                {/* Name / Razón Social */}
-                <div>
-                  <label className="font-semibold text-gray-700 mb-1 block">
-                    {formIsCompany ? 'Razón Social / Nombre Comercial' : 'Nombre Completo'} *
-                  </label>
-                  <input
-                    value={formName}
-                    onChange={e => setFormName(e.target.value)}
-                    placeholder={formIsCompany ? 'Ej: Mi Empresa SAS' : 'Ej: Juan Pérez'}
-                    className="w-full px-3.5 py-2 rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-primary text-xs font-medium"
-                  />
-                </div>
-
-                {/* Identification Document */}
-                <div className="grid grid-cols-3 gap-2">
-                  <div className="col-span-1">
-                    <label className="font-semibold text-gray-700 mb-1 block">Tipo Doc.</label>
-                    <NiceSelect
-                      value={formDocType}
-                      onChange={e => setFormDocType(e.target.value)}
-                      className="w-full px-2.5 py-2 rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-1 focus:ring-brand-primary text-xs font-medium"
-                    >
-                      <option value="CC">Cédula (CC)</option>
-                      <option value="NIT">NIT</option>
-                      <option value="CE">Cédula Ext. (CE)</option>
-                      <option value="PP">Pasaporte</option>
-                    </NiceSelect>
-                  </div>
-                  <div className="col-span-2">
-                    <label className="font-semibold text-gray-700 mb-1 block">Número de Documento</label>
-                    <input
-                      value={formDocumentId}
-                      onChange={e => setFormDocumentId(e.target.value)}
-                      placeholder={formIsCompany ? '900000000-1' : '1000000000'}
-                      className="w-full px-3.5 py-2 rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-primary text-xs font-mono"
-                    />
-                  </div>
-                </div>
-
-                {/* Phone & Email */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="font-semibold text-gray-700 mb-1 block">Teléfono / WhatsApp *</label>
-                    <input
-                      value={formPhone}
-                      onChange={e => setFormPhone(e.target.value)}
-                      placeholder="300 123 4567"
-                      className="w-full px-3.5 py-2 rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-primary text-xs font-mono"
-                    />
-                  </div>
-                  <div>
-                    <label className="font-semibold text-gray-700 mb-1 block">Correo Factura Electrónica</label>
-                    <input
-                      type="email"
-                      value={formEmail}
-                      onChange={e => setFormEmail(e.target.value)}
-                      placeholder="facturacion@empresa.com"
-                      className="w-full px-3.5 py-2 rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-primary text-xs"
-                    />
-                  </div>
-                </div>
-
-                {/* Address */}
-                <div>
-                  <label className="font-semibold text-gray-700 mb-1 block">Dirección Fiscal / Entrega</label>
-                  <input
-                    value={formAddress}
-                    onChange={e => setFormAddress(e.target.value)}
-                    placeholder="Ej: Centro Histórico, Calle Santo Domingo #33-40"
-                    className="w-full px-3.5 py-2 rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-primary text-xs"
-                  />
-                </div>
-
-                {/* Datos del RUT: factura electrónica, exógena y crédito */}
-                <div className="rounded-xl border border-gray-200 overflow-hidden">
-                  <button type="button" onClick={() => setShowRut(s => !s)} className="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold text-gray-700 bg-gray-50">
-                    <span>Datos del RUT y crédito (factura electrónica, exógena)</span><span className="text-brand-primary">{showRut ? 'Ocultar' : 'Mostrar'}</span>
-                  </button>
-                  {showRut && (
-                    <div className="grid grid-cols-2 gap-2 p-3 text-xs">
-                      <div><label className="font-semibold text-gray-700 mb-1 block">Ciudad</label><input value={formRut.city} onChange={e => setFormRut({ ...formRut, city: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs" placeholder="Barranquilla" /></div>
-                      <div><label className="font-semibold text-gray-700 mb-1 block">Departamento</label><input value={formRut.state} onChange={e => setFormRut({ ...formRut, state: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs" placeholder="Atlántico" /></div>
-                      <div><label className="font-semibold text-gray-700 mb-1 block">Código postal</label><input value={formRut.postalCode} onChange={e => setFormRut({ ...formRut, postalCode: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs" /></div>
-                      <div><label className="font-semibold text-gray-700 mb-1 block">Actividad económica (CIIU)</label><input value={formRut.ciiu} onChange={e => setFormRut({ ...formRut, ciiu: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs" placeholder="5611" /></div>
-                      {formIsCompany && <div><label className="font-semibold text-gray-700 mb-1 block">Dígito de verificación</label><input value={formRut.dv} onChange={e => setFormRut({ ...formRut, dv: e.target.value.replace(/\D/g, '').slice(0, 1) })} className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs" /></div>}
-                      <div><label className="font-semibold text-gray-700 mb-1 block">Días de crédito</label><input type="number" min={0} value={formRut.creditDays} onChange={e => setFormRut({ ...formRut, creditDays: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs" placeholder="30" /></div>
-                      <label className="col-span-2 flex items-center gap-2 font-semibold text-gray-700"><input type="checkbox" checked={formRut.ivaResponsible} onChange={e => setFormRut({ ...formRut, ivaResponsible: e.target.checked })} /> Responsable de IVA</label>
-                    </div>
-                  )}
-                </div>
-
-                {/* Preferences / Notes */}
-                <div>
-                  <label className="font-semibold text-gray-700 mb-1 block">Notas / preferencias del cliente</label>
-                  <input
-                    value={formNotes}
-                    onChange={e => setFormNotes(e.target.value)}
-                    placeholder="Ej: prefiere la carne término medio, sin cebolla..."
-                    className="w-full px-3.5 py-2 rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-primary text-xs"
-                  />
-                </div>
-
-                {/* Actions */}
-                <div className="pt-2 flex items-center justify-end gap-2 border-t border-gray-100">
-                  <button
-                    type="button"
-                    onClick={() => setShowModal(false)}
-                    className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-600 hover:bg-gray-100 transition-colors"
-                  >
-                    Cancelar
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleSave}
-                    disabled={!formName.trim() || !formPhone.trim()}
-                    className="px-5 py-2 rounded-xl bg-brand-button text-brand-on-button text-xs font-bold hover:bg-brand-surface shadow-md transition-all disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    {editingCustomer ? 'Guardar Cambios' : 'Registrar Cliente'}
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          </motion.div>
-        )}
+        {modal && <CustomerFormModal key={modal.customer?.id ?? 'nuevo'} customer={modal.customer} onClose={() => setModal(null)} />}
       </AnimatePresence>
     </div>
+  );
+};
+
+/** Formulario de cliente (nuevo o edición). Tiene su propio estado para que escribir no redibuje el directorio. */
+const CustomerFormModal = ({ customer, onClose }: { customer: Customer | null; onClose: () => void }) => {
+  const addCustomer = useStore(s => s.addCustomer);
+  const updateCustomer = useStore(s => s.updateCustomer);
+  const c = customer;
+  const [formIsCompany, setFormIsCompany] = useState(Boolean(c?.isCompany));
+  const [formName, setFormName] = useState(c?.name || '');
+  const [formDocType, setFormDocType] = useState(c?.isCompany ? 'NIT' : 'CC');
+  const [formDocumentId, setFormDocumentId] = useState(!c || c.documentId === '222222222222' ? '' : (c.documentId || ''));
+  const [formEmail, setFormEmail] = useState(c?.email || '');
+  const [formPhone, setFormPhone] = useState(c?.phone || '');
+  const [formAddress, setFormAddress] = useState(c?.address || '');
+  const [formNotes, setFormNotes] = useState(c?.notes || '');
+  const [formRut, setFormRut] = useState(c
+    ? { city: c.city || '', state: c.state || '', postalCode: c.postalCode || '', ciiu: c.ciiu || '', dv: c.dv || '', ivaResponsible: Boolean(c.ivaResponsible), creditDays: c.creditDays ? String(c.creditDays) : '' }
+    : { city: '', state: '', postalCode: '', ciiu: '', dv: '', ivaResponsible: false, creditDays: '' });
+  const [showRut, setShowRut] = useState(Boolean(c && (c.city || c.ciiu || c.creditDays)));
+
+  const handleSave = () => {
+    if (!formName.trim() || !formPhone.trim()) return;
+
+    const doc = formDocumentId.trim() || '222222222222';
+    const payload = {
+      name: formName.trim(),
+      documentId: doc,
+      email: formEmail.trim(),
+      phone: formPhone.trim(),
+      address: formAddress.trim(),
+      notes: formNotes.trim(),
+      isCompany: formIsCompany,
+      docType: formDocumentId.trim() ? formDocType : '',
+      personType: formIsCompany ? 'juridica' : 'natural',
+      city: formRut.city.trim(), state: formRut.state.trim(), postalCode: formRut.postalCode.trim(), ciiu: formRut.ciiu.trim(), dv: formRut.dv.trim(),
+      ivaResponsible: formRut.ivaResponsible, creditDays: Number(formRut.creditDays) || 0,
+    };
+
+    if (customer) {
+      updateCustomer(customer.id, payload);
+    } else {
+      addCustomer(payload);
+    }
+    onClose();
+  };
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      className="fixed inset-0 !m-0 bg-black/60 z-50 flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+      onClick={onClose}
+    >
+      <motion.div
+        initial={{ scale: 0.95, opacity: 0 }}
+        animate={{ scale: 1, opacity: 1 }}
+        exit={{ scale: 0.95, opacity: 0 }}
+        className="bg-white rounded-2xl w-full max-w-lg p-6 shadow-2xl border border-gray-100 my-8 text-left"
+        onClick={e => e.stopPropagation()}
+      >
+        {/* Modal Header */}
+        <div className="flex items-center justify-between pb-4 mb-4 border-b border-gray-100">
+          <div>
+            <h2 className="font-bold text-lg text-brand-dark">
+              {customer ? 'Editar Ficha del Cliente' : 'Nuevo Cliente & Facturación'}
+            </h2>
+            <p className="text-xs text-gray-400">Datos personales y fiscales para emisión de comprobantes</p>
+          </div>
+          <button
+            onClick={onClose}
+            className="w-8 h-8 rounded-xl bg-gray-100 hover:bg-gray-200 flex items-center justify-center text-gray-500 transition-colors"
+          >
+            <X size={16} />
+          </button>
+        </div>
+
+        {/* Company / Natural Person Switcher */}
+        <div className="grid grid-cols-2 gap-2 p-1 bg-gray-100 rounded-xl mb-4 text-xs font-semibold">
+          <button
+            type="button"
+            onClick={() => setFormIsCompany(false)}
+            className={cn(
+              'py-2 rounded-lg flex items-center justify-center gap-1.5 transition-all',
+              !formIsCompany ? 'bg-white text-brand-dark shadow-xs' : 'text-gray-500 hover:text-gray-800'
+            )}
+          >
+            <User size={14} /> Persona Natural
+          </button>
+          <button
+            type="button"
+            onClick={() => setFormIsCompany(true)}
+            className={cn(
+              'py-2 rounded-lg flex items-center justify-center gap-1.5 transition-all',
+              formIsCompany ? 'bg-white text-brand-dark shadow-xs' : 'text-gray-500 hover:text-gray-800'
+            )}
+          >
+            <Building2 size={14} /> Empresa (NIT)
+          </button>
+        </div>
+
+        <div className="space-y-3.5 text-xs">
+          {/* Name / Razón Social */}
+          <div>
+            <label className="font-semibold text-gray-700 mb-1 block">
+              {formIsCompany ? 'Razón Social / Nombre Comercial' : 'Nombre Completo'} *
+            </label>
+            <input
+              value={formName}
+              onChange={e => setFormName(e.target.value)}
+              placeholder={formIsCompany ? 'Ej: Mi Empresa SAS' : 'Ej: Juan Pérez'}
+              className="w-full px-3.5 py-2 rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-primary text-xs font-medium"
+            />
+          </div>
+
+          {/* Identification Document */}
+          <div className="grid grid-cols-3 gap-2">
+            <div className="col-span-1">
+              <label className="font-semibold text-gray-700 mb-1 block">Tipo Doc.</label>
+              <NiceSelect
+                value={formDocType}
+                onChange={e => setFormDocType(e.target.value)}
+                className="w-full px-2.5 py-2 rounded-xl border border-gray-200 bg-white focus:outline-none focus:ring-1 focus:ring-brand-primary text-xs font-medium"
+              >
+                <option value="CC">Cédula (CC)</option>
+                <option value="NIT">NIT</option>
+                <option value="CE">Cédula Ext. (CE)</option>
+                <option value="PP">Pasaporte</option>
+              </NiceSelect>
+            </div>
+            <div className="col-span-2">
+              <label className="font-semibold text-gray-700 mb-1 block">Número de Documento</label>
+              <input
+                value={formDocumentId}
+                onChange={e => setFormDocumentId(e.target.value)}
+                placeholder={formIsCompany ? '900000000-1' : '1000000000'}
+                className="w-full px-3.5 py-2 rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-primary text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          {/* Phone & Email */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="font-semibold text-gray-700 mb-1 block">Teléfono / WhatsApp *</label>
+              <input
+                value={formPhone}
+                onChange={e => setFormPhone(e.target.value)}
+                placeholder="300 123 4567"
+                className="w-full px-3.5 py-2 rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-primary text-xs font-mono"
+              />
+            </div>
+            <div>
+              <label className="font-semibold text-gray-700 mb-1 block">Correo Factura Electrónica</label>
+              <input
+                type="email"
+                value={formEmail}
+                onChange={e => setFormEmail(e.target.value)}
+                placeholder="facturacion@empresa.com"
+                className="w-full px-3.5 py-2 rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-primary text-xs"
+              />
+            </div>
+          </div>
+
+          {/* Address */}
+          <div>
+            <label className="font-semibold text-gray-700 mb-1 block">Dirección Fiscal / Entrega</label>
+            <input
+              value={formAddress}
+              onChange={e => setFormAddress(e.target.value)}
+              placeholder="Ej: Centro Histórico, Calle Santo Domingo #33-40"
+              className="w-full px-3.5 py-2 rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-primary text-xs"
+            />
+          </div>
+
+          {/* Datos del RUT: factura electrónica, exógena y crédito */}
+          <div className="rounded-xl border border-gray-200 overflow-hidden">
+            <button type="button" onClick={() => setShowRut(s => !s)} className="w-full flex items-center justify-between px-3 py-2 text-xs font-semibold text-gray-700 bg-gray-50">
+              <span>Datos del RUT y crédito (factura electrónica, exógena)</span><span className="text-brand-primary">{showRut ? 'Ocultar' : 'Mostrar'}</span>
+            </button>
+            {showRut && (
+              <div className="grid grid-cols-2 gap-2 p-3 text-xs">
+                <div><label className="font-semibold text-gray-700 mb-1 block">Ciudad</label><input value={formRut.city} onChange={e => setFormRut({ ...formRut, city: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs" placeholder="Barranquilla" /></div>
+                <div><label className="font-semibold text-gray-700 mb-1 block">Departamento</label><input value={formRut.state} onChange={e => setFormRut({ ...formRut, state: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs" placeholder="Atlántico" /></div>
+                <div><label className="font-semibold text-gray-700 mb-1 block">Código postal</label><input value={formRut.postalCode} onChange={e => setFormRut({ ...formRut, postalCode: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs" /></div>
+                <div><label className="font-semibold text-gray-700 mb-1 block">Actividad económica (CIIU)</label><input value={formRut.ciiu} onChange={e => setFormRut({ ...formRut, ciiu: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs" placeholder="5611" /></div>
+                {formIsCompany && <div><label className="font-semibold text-gray-700 mb-1 block">Dígito de verificación</label><input value={formRut.dv} onChange={e => setFormRut({ ...formRut, dv: e.target.value.replace(/\D/g, '').slice(0, 1) })} className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs" /></div>}
+                <div><label className="font-semibold text-gray-700 mb-1 block">Días de crédito</label><input type="number" min={0} value={formRut.creditDays} onChange={e => setFormRut({ ...formRut, creditDays: e.target.value })} className="w-full px-3 py-2 rounded-xl border border-gray-200 text-xs" placeholder="30" /></div>
+                <label className="col-span-2 flex items-center gap-2 font-semibold text-gray-700"><input type="checkbox" checked={formRut.ivaResponsible} onChange={e => setFormRut({ ...formRut, ivaResponsible: e.target.checked })} /> Responsable de IVA</label>
+              </div>
+            )}
+          </div>
+
+          {/* Preferences / Notes */}
+          <div>
+            <label className="font-semibold text-gray-700 mb-1 block">Notas / preferencias del cliente</label>
+            <input
+              value={formNotes}
+              onChange={e => setFormNotes(e.target.value)}
+              placeholder="Ej: prefiere la carne término medio, sin cebolla..."
+              className="w-full px-3.5 py-2 rounded-xl border border-gray-200 focus:outline-none focus:ring-1 focus:ring-brand-primary text-xs"
+            />
+          </div>
+
+          {/* Actions */}
+          <div className="pt-2 flex items-center justify-end gap-2 border-t border-gray-100">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl text-xs font-semibold text-gray-600 hover:bg-gray-100 transition-colors"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={!formName.trim() || !formPhone.trim()}
+              className="px-5 py-2 rounded-xl bg-brand-button text-brand-on-button text-xs font-bold hover:bg-brand-surface shadow-md transition-all disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {customer ? 'Guardar Cambios' : 'Registrar Cliente'}
+            </button>
+          </div>
+        </div>
+      </motion.div>
+    </motion.div>
   );
 };
 

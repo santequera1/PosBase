@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X, Printer, FileCheck2, AlertTriangle, Download, MessageCircle, Mail, Share2, ExternalLink } from 'lucide-react';
 import { downloadInvoiceFile, openInvoicePdf, shareInvoicePdf, canShareFiles, invoiceMessage, whatsappLink, mailtoLink } from '@/lib/einvoiceShare';
 import { useStore } from '@/store/useStore';
+import { useShallow } from 'zustand/react/shallow';
 import { api } from '@/lib/api';
 import { formatPrice } from '@/lib/format';
 import { orderNumber } from '@/lib/orderNumber';
@@ -63,7 +64,8 @@ const FIELD = 'w-full px-3 py-2 rounded-xl border border-gray-200 bg-white text-
 const FLABEL = 'block text-[11px] font-semibold text-gray-500 mb-1';
 
 export const ElectronicInvoiceModal = ({ order, onClose }: { order: any; onClose: () => void }) => {
-  const { businessName, businessNit, businessAddress, businessPhone, businessSlogan, dianResolution, taxType, taxRate } = useStore();
+  // Solo estos datos: leer toda la tienda redibujaba la ventana con cada pedido que llega
+  const { businessName, businessNit, businessAddress, businessPhone, businessSlogan, dianResolution, taxType, taxRate } = useStore(useShallow(s => ({ businessName: s.businessName, businessNit: s.businessNit, businessAddress: s.businessAddress, businessPhone: s.businessPhone, businessSlogan: s.businessSlogan, dianResolution: s.dianResolution, taxType: s.taxType, taxRate: s.taxRate })));
   // Logo de la marca para fondo claro (el de inicio de sesión, o el principal); al imprimir sale en blanco y negro
   const docLogo = useStore(s => s.branding.logoLoginUrl || s.branding.logoUrl || '');
   const customers = useStore(s => s.customers);
