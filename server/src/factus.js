@@ -262,8 +262,11 @@ function buildBillV2(db, order, items, cfg) {
     price: Number(l.price).toFixed(2), unit_measure_code: '94', standard_code: '999',
     taxes: [taxed && !l.is_excluded ? { code: taxCode, rate: rate.toFixed(2) } : { code: '01', rate: '0.00', is_excluded: true }],
   }));
-  // Total como lo calcula Factus (por línea, a 2 decimales)
-  const lineTotal = l => { const base = round2(Number(l.price) * Number(l.quantity) * (1 - Number(l.discount_rate) / 100)); return base + round2(base * Number(l.taxes[0].rate) / 100); };
+  // Total de cada línea como lo calcula Factus: la base con el descuento SIN redondear, el impuesto redondeado y el total
+  // de la línea redondeado. Así cuadra con las 713 facturas aceptadas desde nov-2026 y con el rechazo de WB-6071
+  // (redondeando la base, como antes, salían 3 centavos de diferencia: "Esperado 417.999,97 - Enviado 418.000,00").
+  const r2 = n => Math.round((n + 1e-9) * 100) / 100;
+  const lineTotal = l => { const base = Number(l.price) * Number(l.quantity) * (1 - Number(l.discount_rate) / 100); return r2(base + r2(base * Number(l.taxes[0].rate) / 100)); };
   const sumLines = () => lines.reduce((a, l) => a + lineTotal(l), 0);
   const charged = Math.max(0, (order.total || 0));
   // Descuento: la tasa va con 2 decimales y en una cuenta grande eso deja decenas de pesos de diferencia con lo cobrado
