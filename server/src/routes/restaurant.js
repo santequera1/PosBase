@@ -610,7 +610,9 @@ router.post('/my-deliveries/:id/:action', requirePerm('courier'), (req, res) => 
   } else if (req.params.action === 'delivered') {
     sendUnsent(db, req.app.io, order, req.user?.name);
     if (order.payment_status !== 'paid' && order.payment_method !== 'platform') {
-      const method = ['cash', 'transfer', 'card'].includes(req.body.method) ? req.body.method : 'cash';
+      // La forma de pago la define la caja: el domiciliario solo la ve (Wonka's, dic-2026). Solo el administrador puede mandar otra.
+      const PAYS = ['cash', 'transfer', 'card'];
+      const method = req.user.role === 'admin' && PAYS.includes(req.body.method) ? req.body.method : PAYS.includes(order.payment_method) ? order.payment_method : 'cash';
       const received = Math.max(0, Math.round(Number(req.body.cashReceived) || 0));
       // Con abono (p. ej. la transferencia que confirmó el bot): el domiciliario solo cobra el saldo
       const dep = settleDeposit(order, (order.total || 0) + (order.tip || 0));

@@ -151,7 +151,7 @@ const CourierPage = () => {
           ))}
         </div>
       )}
-      <p className="text-[11px] text-muted-foreground flex items-start gap-1"><Info size={12} className="mt-0.5 shrink-0" /> Al marcar "Entregado" en un pedido contra entrega, queda cobrado con el medio que elijas y suma a tu cuadre de efectivo.</p>
+      <p className="text-[11px] text-muted-foreground flex items-start gap-1"><Info size={12} className="mt-0.5 shrink-0" /> Al marcar "Entregado" en un pedido contra entrega, queda cobrado con la forma de pago que registró la caja; si es efectivo, suma a tu cuadre.</p>
 
       {delivering && <DeliverModal order={delivering} onClose={() => setDelivering(null)} onConfirm={body => act(delivering, 'delivered', body)} />}
     </div>
@@ -160,17 +160,21 @@ const CourierPage = () => {
 
 const DeliverModal = ({ order, onClose, onConfirm }: { order: Order; onClose: () => void; onConfirm: (b: any) => void }) => {
   const due = toDue(order);
-  const [method, setMethod] = useState<'cash' | 'transfer' | 'card'>('cash');
+  // La forma de pago la define la caja al tomar el pedido: el domiciliario solo la ve
+  const method: 'cash' | 'transfer' | 'card' = order.paymentMethod === 'transfer' || order.paymentMethod === 'card' ? order.paymentMethod : 'cash';
   const [received, setReceived] = useState(order.cashReceived && order.cashReceived > due ? String(order.cashReceived) : '');
   const r = Math.round(Number(received) || 0);
-  const opts: Array<['cash' | 'transfer' | 'card', string, any]> = [['cash', 'Efectivo', Banknote], ['transfer', 'Transferencia / Nequi', ArrowLeftRight], ['card', 'Datáfono', CreditCard]];
+  const PAY: Record<'cash' | 'transfer' | 'card', [string, any]> = { cash: ['Efectivo', Banknote], transfer: ['Transferencia / Nequi', ArrowLeftRight], card: ['Datáfono', CreditCard] };
+  const [label, Icon] = PAY[method];
   return (
     <div className="fixed inset-0 !m-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center" onClick={onClose}>
       <div className="bg-white rounded-t-3xl sm:rounded-2xl w-full max-w-sm p-5 space-y-3 shadow-2xl" onClick={e => e.stopPropagation()}>
         <h4 className="font-bold text-brand-dark">Entregar pedido #{order.id}</h4>
         <p className="text-2xl font-display font-bold text-brand-dark">{formatPrice(due)}</p>
-        <div className="grid gap-2">
-          {opts.map(([k, l, Icon]) => <button key={k} onClick={() => setMethod(k)} className={cn('py-2.5 px-3 rounded-xl border text-sm font-semibold flex items-center gap-2', method === k ? 'border-brand-primary bg-brand-button text-brand-on-button' : 'border-border')}><Icon size={16} /> {l}</button>)}
+        <div data-courier-pay-method={method}>
+          <p className="text-[11px] font-semibold uppercase text-muted-foreground">Forma de pago</p>
+          <p className="mt-1 py-2.5 px-3 rounded-xl border border-brand-primary bg-brand-card text-sm font-semibold flex items-center gap-2"><Icon size={16} /> {label}</p>
+          <p className="text-[11px] text-muted-foreground mt-1">La define la caja. Si el cliente quiere pagar de otra forma, avísale a la caja para que la cambie antes de confirmar.</p>
         </div>
         {method === 'cash' && (
           <div>
