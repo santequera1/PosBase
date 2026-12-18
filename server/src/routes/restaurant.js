@@ -6,6 +6,7 @@ const { Router } = require('express');
 const { getDb } = require('../db');
 const { requireRole, requirePerm, hasAction, hasView } = require('../auth');
 const { formatOrder } = require('../orderFormat');
+const { cleanMods } = require('../modifiers');
 const { applySaleStock, restoreOrderStock, recordMovement, syncAvailability, getProduct, emitProduct } = require('../stock');
 const { getOpenShift, attachToOpenShift, now, today, isDate } = require('../cashHelpers');
 const { branchWhere, currentBranch, originSql, activeBranchIds } = require('../branches');
@@ -93,7 +94,7 @@ function sendUnsent(db, io, order, userName, out = {}) {
     const skip = station && station.s === 'none';
     upd.run(batch, ts, skip ? 'ready' : 'pending', it.id);
   }
-  applySaleStock(db, io, order.id, unsent.map(i => ({ productId: i.product_id, quantity: i.quantity })), userName);
+  applySaleStock(db, io, order.id, unsent.map(i => ({ productId: i.product_id, quantity: i.quantity, modifiers: i.modifiers })), userName);
   if (order.status === 'open' && order.type !== 'dine-in') db.prepare('UPDATE orders SET status = ? WHERE id = ?').run('pending', order.id);
   out.printed = require('../printing').autoKitchen(db, order.id, batch, userName);
   return batch;
@@ -336,7 +337,7 @@ router.put('/orders/:id/items', (req, res) => {
   const prevOverrides = db.prepare('SELECT product_id, price, original_price, price_note, price_by FROM order_items WHERE order_id = ? AND batch IS NULL AND original_price IS NOT NULL').all(order.id);
   const tx = db.transaction(() => {
     db.prepare('DELETE FROM order_items WHERE order_id = ? AND batch IS NULL').run(order.id);
-    const ins = db.prepare('INSERT INTO order_items (order_id, product_id, name, size, flavors, quantity, price, notes, seat, original_price, price_note, price_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    const ins = db.prepare('INSERT INTO order_items (order_id, product_id, name, size, flavors, quantity, price, notes, seat, original_price, price_note, price_by, modifiers) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     for (const it of items) {
       const qty = Math.max(1, Math.round(Number(it.quantity) || 1));
       const seat = Math.round(Number(it.seat) || 0);
@@ -349,7 +350,8 @@ router.put('/orders/:id/items', (req, res) => {
         else if (canPrice) { note = String(it.priceNote || '').trim().slice(0, 120) || null; by = req.user?.name || ''; }
         else { price = orig; orig = null; }
       } else orig = null;
-      ins.run(order.id, Number(it.productId) || 0, String(it.name || 'Producto').slice(0, 120), it.size || null, it.flavors || null, qty, price, String(it.notes || '').slice(0, 200), seat > 0 && seat <= 50 ? seat : null, orig, orig !== null ? note : null, orig !== null ? by : null);
+      const mods = cleanMods(it.modifiers);
+      ins.run(order.id, Number(it.productId) || 0, String(it.name || 'Producto').slice(0, 120), it.size || null, it.flavors ? String(it.flavors).slice(0, 400) : null, qty, price, String(it.notes || '').slice(0, 200), seat > 0 && seat <= 50 ? seat : null, orig, orig !== null ? note : null, orig !== null ? by : null, mods);
     }
     recomputeTotals(db, order.id);
   });
@@ -380,8 +382,8 @@ router.post('/orders/:id/items/:itemId/price', (req, res) => {
   db.transaction(() => {
     if (units < item.quantity) {
       db.prepare('UPDATE order_items SET quantity = quantity - ? WHERE id = ?').run(units, item.id);
-      db.prepare(`INSERT INTO order_items (order_id, product_id, name, size, flavors, quantity, price, notes, seat, batch, sent_at, kitchen_status, kitchen_ready_at, unit_cost, original_price, price_note, price_by)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(item.order_id, item.product_id, item.name, item.size, item.flavors, units, price, item.notes, item.seat, item.batch, item.sent_at, item.kitchen_status, item.kitchen_ready_at, item.unit_cost, back ? null : orig, note, by);
+      db.prepare(`INSERT INTO order_items (order_id, product_id, name, size, flavors, quantity, price, notes, seat, batch, sent_at, kitchen_status, kitchen_ready_at, unit_cost, original_price, price_note, price_by, modifiers)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(item.order_id, item.product_id, item.name, item.size, item.flavors, units, price, item.notes, item.seat, item.batch, item.sent_at, item.kitchen_status, item.kitchen_ready_at, item.unit_cost, back ? null : orig, note, by, item.modifiers || null);
     } else {
       db.prepare('UPDATE order_items SET price = ?, original_price = ?, price_note = ?, price_by = ? WHERE id = ?').run(price, back ? null : orig, note, by, item.id);
     }
@@ -419,6 +421,11 @@ router.delete('/orders/:id/items/:itemId', (req, res) => {
       const INV = require('../inventory');
       for (const r of db.prepare('SELECT r.ingredient_id AS id, r.quantity, i.waste_pct AS w FROM recipe_items r JOIN ingredients i ON i.id = r.ingredient_id WHERE r.product_id = ?').all(item.product_id))
         INV.move(db, r.id, r.quantity * cancelQty * (1 + (r.w || 0) / 100), 'ajuste', { orderId: order.id, notes: `Producto cancelado: ${item.name}`, user: req.user?.name });
+      // Lo escogido (toppings, salsas…) también vuelve
+      for (const m of require('../modifiers').modifierIngredients(db, item.modifiers)) {
+        const w = db.prepare('SELECT waste_pct AS w FROM ingredients WHERE id = ?').get(m.ingredientId);
+        INV.move(db, m.ingredientId, m.quantity * cancelQty * (1 + ((w && w.w) || 0) / 100), 'ajuste', { orderId: order.id, notes: `Producto cancelado: ${item.name} · ${m.name}`, user: req.user?.name });
+      }
     } catch (e) { console.warn('Ingredientes del producto cancelado:', e.message); }
   }
   // Si ya estaba en cocina, sale un ticket de cancelación para que no lo preparen
@@ -862,13 +869,13 @@ router.post('/orders/:id/split', (req, res) => {
       .run(parent.type, parent.status === 'billing' ? 'open' : parent.status, parent.table_id, parent.table_label, parent.table_number, Math.max(0, Math.round(Number(req.body.people) || 1)),
         parent.waiter_id, parent.waiter_name, parent.channel || 'local', `Cuenta separada de #${parent.id}`, parent.shift_id, parent.cashier_name, req.user?.id || null, req.user?.name || null, parent.branch_id || 1, parent.id);
     childId = Number(info.lastInsertRowid);
-    const copy = db.prepare('INSERT INTO order_items (order_id, product_id, name, size, flavors, quantity, price, notes, batch, sent_at, kitchen_status, kitchen_ready_at, seat, original_price, price_note, price_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    const copy = db.prepare('INSERT INTO order_items (order_id, product_id, name, size, flavors, quantity, price, notes, batch, sent_at, kitchen_status, kitchen_ready_at, seat, original_price, price_note, price_by, modifiers, unit_cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
     for (const w of wanted) {
       const r = rows.find(x => x.id === w.itemId);
       if (w.quantity === r.quantity) db.prepare('UPDATE order_items SET order_id = ? WHERE id = ?').run(childId, r.id);
       else {
         db.prepare('UPDATE order_items SET quantity = quantity - ? WHERE id = ?').run(w.quantity, r.id);
-        copy.run(childId, r.product_id, r.name, r.size, r.flavors, w.quantity, r.price, r.notes, r.batch, r.sent_at, r.kitchen_status, r.kitchen_ready_at, r.seat ?? null, r.original_price ?? null, r.price_note ?? null, r.price_by ?? null);
+        copy.run(childId, r.product_id, r.name, r.size, r.flavors, w.quantity, r.price, r.notes, r.batch, r.sent_at, r.kitchen_status, r.kitchen_ready_at, r.seat ?? null, r.original_price ?? null, r.price_note ?? null, r.price_by ?? null, r.modifiers ?? null, r.unit_cost ?? null);
       }
     }
     recomputeTotals(db, parent.id);

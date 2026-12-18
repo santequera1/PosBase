@@ -5,6 +5,8 @@ import { useSedeMenu } from '@/lib/sedeMenu';
 import { useStore, type OrderItem, type Product } from '@/store/useStore';
 import { formatPrice } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { loadModifiers, onModifiers, groupsOf, picksSummary, type ModConfig, type ModPick } from '@/lib/modifiers';
+import { ModifierModal } from '@/components/restaurant/ModifierModal';
 
 /** Catálogo compacto para armar una cuenta (mesa, para llevar, domicilio): categorías, búsqueda, tamaños. */
 export const ProductPicker = ({ onAdd }: { onAdd: (item: OrderItem) => void }) => {
@@ -33,9 +35,20 @@ export const ProductPicker = ({ onAdd }: { onAdd: (item: OrderItem) => void }) =
     return products.filter(p => { const hay = norm(`${p.name} ${p.description || ''} ${catName[p.categoryId] || ''}`); return words.every(w => hay.includes(w)); });
   }, [products, category, search, catName]);
 
-  const add = (p: Product, size?: { name: string; price: number }) => {
-    onAdd({ productId: p.id, name: size ? `${p.name} - ${size.name}` : p.name, size: size?.name, quantity: 1, price: size ? size.price : p.price, notes: '' });
-    setSizing(null);
+  // Grupos de opciones (toppings, salsas, frutas…): el producto que los lleva abre la ventana para escoger
+  const [mods, setMods] = useState<ModConfig | null>(null);
+  useEffect(() => { loadModifiers().then(setMods).catch(() => {}); return onModifiers(setMods); }, []);
+  const [choosing, setChoosing] = useState<{ p: Product; size?: { name: string; price: number } } | null>(null);
+  const finish = (p: Product, size?: { name: string; price: number }, picks: ModPick[] = [], extra = 0) => {
+    onAdd({ productId: p.id, name: size ? `${p.name} - ${size.name}` : p.name, size: size?.name, quantity: 1, price: (size ? size.price : p.price) + extra, notes: '',
+      ...(picks.length ? { flavors: picksSummary(picks), modifiers: picks } : {}) });
+    setSizing(null); setChoosing(null);
+  };
+  const add = async (p: Product, size?: { name: string; price: number }) => {
+    // Si aún no se había cargado (primer toque con internet lento), se espera para no agregar el helado sin sus opciones
+    const cfg = mods || await loadModifiers().catch(() => null);
+    if (groupsOf(cfg, p.id).length) { setSizing(null); setChoosing({ p, size }); return; }
+    finish(p, size);
   };
   const pick = (p: Product) => {
     if (!p.available) return;
@@ -85,6 +98,10 @@ export const ProductPicker = ({ onAdd }: { onAdd: (item: OrderItem) => void }) =
         </div>
       </div>
 
+      {choosing && (
+        <ModifierModal title={choosing.size ? `${choosing.p.name} - ${choosing.size.name}` : choosing.p.name} basePrice={choosing.size ? choosing.size.price : choosing.p.price}
+          groups={groupsOf(mods, choosing.p.id)} onClose={() => setChoosing(null)} onConfirm={(picks, extra) => finish(choosing.p, choosing.size, picks, extra)} />
+      )}
       {sizing && (
         <div className="fixed inset-0 !m-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={() => setSizing(null)}>
           <div className="bg-white rounded-t-3xl sm:rounded-2xl w-full max-w-sm p-5 shadow-2xl space-y-3" onClick={e => e.stopPropagation()}>

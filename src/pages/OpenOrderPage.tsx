@@ -15,9 +15,11 @@ import { printKitchenTickets } from '@/lib/restaurantPrint';
 import { printPreBill, printKitchen, netPrintOn, suggestedTipPct } from '@/lib/netPrint';
 import { canDo } from '@/lib/permissions';
 import { NiceSelect } from '@/components/ui/nice-select';
+import { samePicks } from '@/lib/modifiers';
 
 const backPath = (o: Order) => (o.type === 'dine-in' ? '/tables' : o.type === 'pickup' ? '/counter' : '/delivery');
-const sameLine = (a: OrderItem, b: OrderItem) => a.productId === b.productId && (a.size || '') === (b.size || '') && (a.notes || '') === (b.notes || '') && (a.seat || 0) === (b.seat || 0) && a.price === b.price && (a.originalPrice ?? null) === (b.originalPrice ?? null);
+const sameLine = (a: OrderItem, b: OrderItem) => a.productId === b.productId && (a.size || '') === (b.size || '') && (a.notes || '') === (b.notes || '') && (a.seat || 0) === (b.seat || 0) && a.price === b.price && (a.originalPrice ?? null) === (b.originalPrice ?? null)
+  && (a.flavors || '') === (b.flavors || '') && samePicks(a.modifiers, b.modifiers);
 /** Precio de la línea: si se cambió en esta venta, el del menú tachado y la insignia (cortesía o precio especial) */
 const LinePrice = ({ i }: { i: OrderItem }) => {
   if (i.originalPrice === undefined || i.originalPrice === null || i.originalPrice === i.price) return <span className="font-semibold">{formatPrice(i.price * i.quantity)}</span>;
@@ -339,7 +341,7 @@ const OpenOrderPage = () => {
                 <div key={i.id} className="px-3 py-1.5 flex items-start gap-2 text-xs border-t border-border/60">
                   <span className="font-bold w-6">{i.quantity}x</span>
                   {anySeat && <SeatBadge seat={i.seat} />}
-                  <span className="flex-1 min-w-0"><span className="font-semibold text-brand-dark">{i.name}</span>{i.notes && <span className="block text-[11px] text-brand-muted">➜ {i.notes}</span>}{i.priceNote && <span className="block text-[10px] text-emerald-700">{i.priceNote}</span>}
+                  <span className="flex-1 min-w-0"><span className="font-semibold text-brand-dark">{i.name}</span>{i.flavors && <span className="block text-[11px] text-brand-primary" data-sent-flavors>{i.flavors}</span>}{i.notes && <span className="block text-[11px] text-brand-muted">➜ {i.notes}</span>}{i.priceNote && <span className="block text-[10px] text-emerald-700">{i.priceNote}</span>}
                     {priceEdit === `s${i.id}` && <PriceEditor item={i} onApply={(p, u, r) => setSentPrice(i, p, u, r)} onClose={() => setPriceEdit(null)} />}</span>
                   <LinePrice i={i} />
                   {canPrice && !closed && order.paymentStatus !== 'paid' && <button onClick={() => setPriceEdit(priceEdit === `s${i.id}` ? null : `s${i.id}`)} className={cn('w-6 h-6 rounded-md flex items-center justify-center', i.originalPrice !== undefined ? 'text-emerald-700 bg-emerald-50' : 'text-brand-muted hover:text-brand-primary')} title="Cambiar el precio solo en esta venta (cortesía)" data-sent-price={i.id}><Tag size={12} /></button>}
@@ -379,6 +381,7 @@ const OpenOrderPage = () => {
                     <button onClick={() => setNoteEdit(noteEdit === idx ? null : idx)} className={cn('w-7 h-7 rounded-lg flex items-center justify-center', i.notes ? 'text-brand-primary bg-brand-card' : 'text-brand-muted hover:bg-brand-card')} title="Nota para cocina"><StickyNote size={13} /></button>
                     <button onClick={() => changeQty(idx, -i.quantity)} className="w-7 h-7 rounded-lg flex items-center justify-center text-brand-muted hover:text-red-600" title="Eliminar"><Trash2 size={13} /></button>
                   </div>
+                  {i.flavors && <p className="mt-0.5 pl-1 text-[11px] text-brand-primary" data-draft-flavors={idx}>{i.flavors}</p>}
                   {(noteEdit === idx || i.notes) && <input value={i.notes} onChange={e => setNote(idx, e.target.value)} placeholder="Ej. sin cebolla, término medio..." className="mt-1.5 w-full px-2 py-1 rounded-lg border border-amber-200 bg-white text-[11px] outline-none" autoFocus={noteEdit === idx} />}
                   {i.priceNote && priceEdit !== `d${idx}` && <p className="mt-0.5 text-[10px] text-emerald-700">{i.priceNote}</p>}
                   {priceEdit === `d${idx}` && <PriceEditor item={i} onApply={(p, u, r) => setDraftPrice(idx, p, u, r)} onClose={() => setPriceEdit(null)} />}

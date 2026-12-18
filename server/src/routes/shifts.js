@@ -79,13 +79,13 @@ function getShiftLiveStats(db, shift) {
     SELECT
       oi.name,
       oi.size,
-      oi.flavors,
+      CASE WHEN oi.modifiers IS NULL THEN oi.flavors END AS flavors,
       SUM(oi.quantity) as qty,
       SUM(oi.quantity * oi.price) as revenue
     FROM order_items oi
     JOIN orders o ON o.id = oi.order_id
     WHERE o.status != 'cancelled' AND o.shift_id = ?
-    GROUP BY oi.name, oi.size, oi.flavors
+    GROUP BY oi.name, oi.size, CASE WHEN oi.modifiers IS NULL THEN oi.flavors END
     ORDER BY qty DESC
   `).all(shift.id);
 

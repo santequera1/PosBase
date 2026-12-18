@@ -406,6 +406,13 @@ export const api = {
   savePreparation: (id: number, batchYield: number, items: Array<{ componentId: number; quantity: number }>) => request<any>(`/inventory/ingredients/${id}/preparation`, { method: 'PUT', body: JSON.stringify({ batchYield, items }) }),
   importIngredients: (rows: any[], dryRun: boolean, components: any[] = []) => request<any>('/inventory/ingredients/import', { method: 'POST', body: JSON.stringify({ rows, dryRun, components }) }),
   getRecipes: () => request<any[]>('/inventory/recipes'),
+  // Grupos de opciones (toppings, salsas, frutas…)
+  getModifiers: () => request<import('@/lib/modifiers').ModConfig>('/modifiers'),
+  createModifierGroup: (data: any) => request<any>('/modifiers/groups', { method: 'POST', body: JSON.stringify(data) }),
+  updateModifierGroup: (id: number, data: any) => request<any>(`/modifiers/groups/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteModifierGroup: (id: number) => request<any>(`/modifiers/groups/${id}`, { method: 'DELETE' }),
+  setModifierOptionAvailable: (id: number, available: boolean) => request<any>(`/modifiers/options/${id}`, { method: 'PATCH', body: JSON.stringify({ available }) }),
+  setProductModifiers: (productId: number, groups: Array<{ groupId: number; included: number; max: number | null; pooled: boolean }>) => request<any>(`/modifiers/products/${productId}`, { method: 'PUT', body: JSON.stringify({ groups }) }),
   getRecipe: (productId: number) => request<any>(`/inventory/recipes/${productId}`),
   saveRecipe: (productId: number, items: Array<{ ingredientId: number; quantity: number }>) => request<any>(`/inventory/recipes/${productId}`, { method: 'PUT', body: JSON.stringify({ items }) }),
   addPurchase: (data: any) => request<any>('/inventory/purchases', { method: 'POST', body: JSON.stringify(data) }),

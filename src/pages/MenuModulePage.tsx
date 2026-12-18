@@ -1,7 +1,8 @@
 import { useSearchParams } from 'react-router-dom';
-import { UtensilsCrossed, Carrot, ChefHat, Boxes, TrendingUp } from 'lucide-react';
+import { UtensilsCrossed, Carrot, ChefHat, Boxes, TrendingUp, ListChecks } from 'lucide-react';
 import ProductsPage from '@/pages/ProductsPage';
 import { IngredientsTab, RecipesTab, StockTab, ProfitTab } from '@/components/inventory/InventoryModule';
+import { ModifiersTab } from '@/components/inventory/ModifiersTab';
 import { useStore } from '@/store/useStore';
 import { can } from '@/lib/permissions';
 import { cn } from '@/lib/utils';
@@ -15,6 +16,7 @@ const MenuModulePage = () => {
     { id: 'productos', label: 'Productos', icon: UtensilsCrossed },
     { id: 'ingredientes', label: 'Ingredientes', icon: Carrot },
     { id: 'recetas', label: 'Recetas y costos', icon: ChefHat },
+    { id: 'opciones', label: 'Opciones (toppings…)', icon: ListChecks },
     { id: 'inventario', label: 'Inventario', icon: Boxes },
     // La ganancia es información sensible: solo quien ve informes
     ...(can(user, 'reports') ? [{ id: 'rentabilidad', label: 'Rentabilidad', icon: TrendingUp }] : []),
@@ -43,6 +45,7 @@ const MenuModulePage = () => {
       {tab === 'productos' && <ProductsPage showAll={showAll} />}
       {tab === 'ingredientes' && <IngredientsTab showAll={showAll} />}
       {tab === 'recetas' && <RecipesTab showAll={showAll} />}
+      {tab === 'opciones' && <ModifiersTab showAll={showAll} />}
       {tab === 'inventario' && <StockTab showAll={showAll} />}
       {tab === 'rentabilidad' && <ProfitTab />}
     </div>

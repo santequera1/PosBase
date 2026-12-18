@@ -168,7 +168,7 @@ function move(db, ingredientId, quantity, kind, { orderId = null, unitCost = nul
  * Descuenta `qty` de un ingrediente por una venta (con su merma). Si es una preparación sin stock propio, descuenta sus
  * ingredientes en proporción a lo que rinde la tanda (y así con las preparaciones que lleve adentro).
  */
-function consumeIngredient(db, ingredientId, qty, { orderId, user, via = '' }, depth = 0) {
+function consumeIngredient(db, ingredientId, qty, { orderId, user, via = '', note = '' }, depth = 0) {
   const ing = db.prepare('SELECT id, name, waste_pct AS w, track_stock AS t, batch_yield AS y FROM ingredients WHERE id = ?').get(ingredientId);
   if (!ing) return;
   const gross = qty * (1 + (ing.w || 0) / 100);
@@ -179,10 +179,18 @@ function consumeIngredient(db, ingredientId, qty, { orderId, user, via = '' }, d
       return;
     }
   }
-  move(db, ing.id, -gross, 'venta', { orderId, user, notes: via ? `Preparación: ${via}` : '' });
+  move(db, ing.id, -gross, 'venta', { orderId, user, notes: via ? `Preparación: ${via}` : note });
 }
-/** Venta: descuenta los ingredientes de la receta de cada producto vendido. items = [{ productId, quantity }]. */
+/**
+ * Venta: descuenta los ingredientes de la receta de cada producto vendido y los de lo que el cliente escogió (toppings,
+ * salsas… ver modifiers.js). items = [{ productId, quantity, modifiers? }].
+ */
 function consumeForSale(db, orderId, items, user) {
+  const M = require('./modifiers');
+  // El costo de la línea suma el de lo escogido
+  for (const r of db.prepare('SELECT oi.id, oi.modifiers, COALESCE(p.cost, 0) AS cost FROM order_items oi LEFT JOIN products p ON p.id = oi.product_id WHERE oi.order_id = ? AND oi.unit_cost IS NULL AND oi.modifiers IS NOT NULL').all(orderId)) {
+    db.prepare('UPDATE order_items SET unit_cost = ? WHERE id = ?').run(Math.round(r.cost + M.modifiersCost(db, r.modifiers)), r.id);
+  }
   db.prepare('UPDATE order_items SET unit_cost = (SELECT COALESCE(p.cost, 0) FROM products p WHERE p.id = order_items.product_id) WHERE order_id = ? AND unit_cost IS NULL').run(orderId);
   for (const it of items || []) {
     const pid = Number(it.productId); if (!pid) continue;
@@ -190,6 +198,7 @@ function consumeForSale(db, orderId, items, user) {
     for (const r of db.prepare('SELECT ingredient_id AS id, quantity FROM recipe_items WHERE product_id = ?').all(pid)) {
       consumeIngredient(db, r.id, r.quantity * qty, { orderId, user });
     }
+    for (const m of M.modifierIngredients(db, it.modifiers)) consumeIngredient(db, m.ingredientId, m.quantity * qty, { orderId, user, note: `Escogido: ${m.name}` });
   }
 }
 /** Anulación: devuelve lo descontado por esa venta (una sola vez). */

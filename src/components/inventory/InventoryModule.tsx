@@ -15,7 +15,7 @@ import { readSpreadsheet, readAllSheets, normHeader } from '@/lib/xlsxRead';
 import { downloadXlsx } from '@/lib/xlsx';
 
 export const UNITS: Array<[string, string]> = [['unid', 'unid.'], ['kg', 'kg'], ['g', 'g'], ['l', 'litro'], ['ml', 'ml'], ['lb', 'lb'], ['oz', 'oz']];
-const unitLabel = (u: string) => (UNITS.find(x => x[0] === u) || [u, u])[1];
+export const unitLabel = (u: string) => (UNITS.find(x => x[0] === u) || [u, u])[1];
 /** Cantidad legible: hasta 3 decimales, con coma. */
 export const fmtQty = (q: number) => (Math.round((q || 0) * 1000) / 1000).toLocaleString('es-CO', { maximumFractionDigits: 3 });
 const NEW_CAT = '__nueva__';
@@ -26,9 +26,9 @@ const UNIT_FAMILY: Record<string, { fam: string; f: number }> = { g: { fam: 'mas
 export const recipeUnits = (base: string) => { const b = UNIT_FAMILY[base]; return b ? Object.keys(UNIT_FAMILY).filter(u => UNIT_FAMILY[u].fam === b.fam && (['g', 'kg', 'ml', 'l', 'unid'].includes(u) || u === base)) : [base]; };
 /** Unidad por defecto en la receta: gramos si se compra por kilo, mililitros si se compra por litro */
 export const defaultRecipeUnit = (base: string) => (base === 'kg' ? 'g' : base === 'l' ? 'ml' : base);
-const unitFactor = (unit: string, base: string) => (UNIT_FAMILY[unit] && UNIT_FAMILY[base] && UNIT_FAMILY[unit].fam === UNIT_FAMILY[base].fam ? UNIT_FAMILY[unit].f / UNIT_FAMILY[base].f : 1);
+export const unitFactor = (unit: string, base: string) => (UNIT_FAMILY[unit] && UNIT_FAMILY[base] && UNIT_FAMILY[unit].fam === UNIT_FAMILY[base].fam ? UNIT_FAMILY[unit].f / UNIT_FAMILY[base].f : 1);
 export const toBaseQty = (qty: number, unit: string, base: string) => qty * unitFactor(unit, base);
-const cleanNum = (n: number) => String(Math.round(n * 10000) / 10000);
+export const cleanNum = (n: number) => String(Math.round(n * 10000) / 10000);
 /** "90 g" en vez de "0,09 kg" (cantidades de receta) */
 export const prettyQty = (q: number, base: string) => { const u = Math.abs(q) < 1 ? defaultRecipeUnit(base) : base; return `${fmtQty(q / unitFactor(u, base))} ${unitLabel(u)}`; };
 const fmtUnitCost = (v: number) => `$ ${(Math.round(v * 100) / 100).toLocaleString('es-CO', { maximumFractionDigits: v < 10 ? 2 : 0 })}`;
@@ -96,7 +96,7 @@ export const IngredientsTab = ({ showAll = false }: { showAll?: boolean }) => {
 };
 
 /** "Ver también los de otras sedes" en las listas de ingredientes de recetas, preparaciones y compras. */
-const AllSedesToggle = ({ checked, onChange, count }: { checked: boolean; onChange: (v: boolean) => void; count: number }) => (
+export const AllSedesToggle = ({ checked, onChange, count }: { checked: boolean; onChange: (v: boolean) => void; count: number }) => (
   <label className="flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer" data-ing-all-sedes>
     <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} /> Ver también los de otras sedes ({count})
   </label>

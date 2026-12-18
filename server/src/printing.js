@@ -230,7 +230,7 @@ function kitchenTicket(printer, order, items, { station, batch, now, fromBranch 
   t.sep('=');
   for (const it of items) {
     t.size('tall').bold().line(`${it.quantity} x ${it.name}${it.size ? ' (' + it.size + ')' : ''}${it.seat ? '  [P' + it.seat + ']' : ''}`).size(1).bold(false);
-    if (it.flavors) t.line(`   ${it.flavors}`);
+    if (it.flavors) for (const part of String(it.flavors).split(' · ')) t.line(`   ${part}`);
     if (it.notes) t.bold().line(`   ** ${it.notes}`).bold(false);
   }
   t.sep('=');
@@ -245,7 +245,7 @@ function itemsBlock(t, items) {
   for (const it of items) {
     const courtesy = it.price === 0 && it.original_price > 0;
     t.pair(`${it.quantity} x ${it.name}${it.size ? ' (' + it.size + ')' : ''}${courtesy ? ' (cortesía)' : ''}`, money(it.price * it.quantity));
-    if (it.flavors) t.line(`   ${it.flavors}`);
+    if (it.flavors) for (const part of String(it.flavors).split(' · ')) t.line(`   ${part}`);
   }
 }
 function headerBlock(t, b) {

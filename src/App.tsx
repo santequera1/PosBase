@@ -47,6 +47,7 @@ const CajaPage = pagina(() => import("@/pages/CajaPage"));
 import { can, homePath, type ViewKey } from "@/lib/permissions";
 import { useLocation, useNavigate } from "react-router-dom";
 import { api } from "@/lib/api";
+import { refreshModifiers } from "@/lib/modifiers";
 import { io } from "socket.io-client";
 
 const queryClient = new QueryClient();
@@ -117,6 +118,8 @@ const SocketProvider = () => {
     socket.on('product:updated', handleProductEvent);
     // Personal nuevo o cambiado en otro equipo: refresca las listas de meseros, domiciliarios y empleados (cobro por nómina)
     socket.on('staff:updated', () => { useStore.getState().loadRestaurantConfig(); });
+    // Grupos de opciones (toppings, salsas…) cambiados en otro equipo
+    socket.on('modifiers:updated', () => { refreshModifiers(); });
     return () => { socket.disconnect(); };
   }, [user, handleOrderEvent, handleProductEvent]);
 

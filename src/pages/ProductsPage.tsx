@@ -14,6 +14,7 @@ import { AnimatePresence, motion } from 'framer-motion';
 import { MediaManagerModal } from '@/components/MediaManagerModal';
 import { NiceSelect } from '@/components/ui/nice-select';
 import { RecipePanel } from '@/components/inventory/InventoryModule';
+import { ProductModifiersPanel } from '@/components/inventory/ModifiersTab';
 import { CategoryIcon, CategoryIconPicker } from '@/components/common/CategoryIcon';
 
 const StockBadge = ({ p, onAdjust }: { p: any; onAdjust?: () => void }) => {
@@ -500,6 +501,9 @@ const ProductsPage = ({ showAll = false }: { showAll?: boolean }) => {
                   <h3 className="font-bold text-sm text-brand-primary mb-1">Ingredientes (receta)</h3>
                   <p className="text-[11px] text-brand-muted mb-2">Lo que lleva una unidad de este producto. Al venderlo se descuenta del inventario y su costo queda como costo del producto.</p>
                   <RecipePanel product={{ id: editingId, name: formData.name, price: Number(formData.price) || 0, categoryId: Number(formData.categoryId) || undefined }} onSaved={(r: any) => setFormData(f => ({ ...f, cost: String(r?.recipeCost ?? f.cost) }))} />
+                  <div className="mt-5 pt-4 border-t border-brand-primary/10">
+                    <ProductModifiersPanel productId={editingId} categoryId={Number(formData.categoryId) || undefined} />
+                  </div>
                 </div>
               )}
               </div>

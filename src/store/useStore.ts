@@ -111,6 +111,8 @@ export interface OrderItem {
   originalPrice?: number;
   priceNote?: string;
   priceBy?: string;
+  /** Lo que el cliente escogió (toppings, salsas, frutas…); el texto legible va en `flavors` */
+  modifiers?: import('@/lib/modifiers').ModPick[];
 }
 
 export interface Order {

@@ -39,11 +39,11 @@ router.get('/top-products', requirePerm('reports'), (req, res) => {
   const pf = getPeriodFilter(req.query.period);
 
   const rows = db.prepare(`
-    SELECT oi.name, oi.size, oi.flavors, SUM(oi.quantity) as totalQty, SUM(oi.quantity * oi.price) as totalRevenue
+    SELECT oi.name, oi.size, CASE WHEN oi.modifiers IS NULL THEN oi.flavors END AS flavors, SUM(oi.quantity) as totalQty, SUM(oi.quantity * oi.price) as totalRevenue
     FROM order_items oi
     JOIN orders o ON o.id = oi.order_id
     WHERE o.status != 'cancelled' ${pf}
-    GROUP BY oi.name, oi.size, oi.flavors
+    GROUP BY oi.name, oi.size, CASE WHEN oi.modifiers IS NULL THEN oi.flavors END
     ORDER BY totalQty DESC
     LIMIT 15
   `).all();
