@@ -9,9 +9,11 @@
 const { readAcctMap, readAcctOptions } = require('./accountingSchema');
 const { taxConfig, splitTax, orderTax } = require('./accounting');
 const { now, today } = require('./cashHelpers');
+const { HAND_SOURCES } = require('./expenseDocs');
 
-const PREFIX = { sale: 'V', payment_in: 'RC', expense: 'G', payment_out: 'CE', payroll: 'N', advance: 'A', shift: 'C', cash: 'C', manual: 'M', tip_payout: 'P', tip_in: 'PR', loan: 'L' };
-const SOURCE_LABEL = { sale: 'Venta', payment_in: 'Recibo de caja', expense: 'Compra / gasto', payment_out: 'Comprobante de egreso', payroll: 'Nómina', advance: 'Anticipo', shift: 'Cierre de caja', cash: 'Movimiento de caja', manual: 'Comprobante de contabilidad', tip_payout: 'Pago de propinas', tip_in: 'Propina recibida', loan: 'Préstamo a empleado' };
+const PREFIX = { sale: 'V', payment_in: 'RC', expense: 'G', payment_out: 'CE', payroll: 'N', advance: 'A', shift: 'C', cash: 'C', manual: 'M', tip_payout: 'P', tip_in: 'PR', loan: 'L', note_cp: 'NCP', note_dp: 'NDP', note_cc: 'NCC', note_dc: 'NDC' };
+const SOURCE_LABEL = { sale: 'Venta', payment_in: 'Recibo de caja', expense: 'Compra / gasto', payment_out: 'Comprobante de egreso', payroll: 'Nómina', advance: 'Anticipo', shift: 'Cierre de caja', cash: 'Movimiento de caja', manual: 'Nota contable', tip_payout: 'Pago de propinas', tip_in: 'Propina recibida', loan: 'Préstamo a empleado',
+  note_cp: 'Nota crédito de proveedor', note_dp: 'Nota débito de proveedor', note_cc: 'Nota crédito a cliente', note_dc: 'Nota débito a cliente' };
 const PLATFORM_NAME = { rappi: 'Rappi', didi: 'DiDi Food' };
 
 /* =================== utilidades =================== */
@@ -49,7 +51,8 @@ function postedEntry(db, source, sourceId) {
 
 /** Huella del documento: si cambia (monto, medio de pago, cliente…), el asiento se anula y se vuelve a generar. */
 const saleHash = o => JSON.stringify([o.status === 'cancelled' ? 'x' : 'ok', o.total, o.tip, o.delivery_fee, o.payment_method, o.payment_split, o.payment_status, o.customer_doc, o.customer_name, o.channel, String(o.created_at).slice(0, 10), ...(o.change_due ? [o.change_due, o.change_method] : [])]);
-const expenseHash = e => JSON.stringify([e.date, e.category_id, e.supplier_id, e.amount, e.tax_amount, e.retention, e.description, e.invoice_number, e.source]);
+// El detalle por cuenta solo entra a la huella cuando existe: así los gastos de antes conservan su asiento
+const expenseHash = e => JSON.stringify([e.date, e.category_id, e.supplier_id, e.amount, e.tax_amount, e.retention, e.description, e.invoice_number, e.source, ...(e.lines_sig ? [e.lines_sig] : [])]);
 
 const thirdOrder = o => (o.payment_method === 'platform'
   ? { type: 'platform', id: null, doc: o.channel || 'platform', name: PLATFORM_NAME[o.channel] || 'Plataforma de domicilios' }
@@ -145,6 +148,8 @@ function postExpense(db, e, ctx) {
   if (e.source === 'payroll') return postPayroll(db, e, ctx, third, payable);
   if (e.source === 'prima') return postPrima(db, e, ctx, third);
   const taxAmt = e.tax_amount || 0;
+  const detail = db.prepare('SELECT account_code AS code, description, amount, tax_amount AS tax FROM expense_lines WHERE expense_id = ? ORDER BY sort, id').all(e.id);
+  if (detail.length) return postExpenseLines(db, e, ctx, { third, docRef, payable, retention, detail });
   let expenseAccount = ensureAccount(db, cat && cat.account_code, '519595');
   if (opts.inventoryMethod === 'perpetual' && cat && cat.pl_group === 'cost') expenseAccount = map.inventory;
   const lines = [];
@@ -157,6 +162,24 @@ function postExpense(db, e, ctx) {
   if (retention > 0) lines.push({ account: map.retentionPayable, credit: retention, third, description: 'Retención en la fuente practicada', docRef });
   lines.push({ account: payable, credit: e.amount - retention, third, description: e.supplier_id ? 'Por pagar al proveedor' : 'Gasto por pagar', docRef });
   return postEntry(db, { date: e.date, source: 'expense', sourceId: e.id, description: `${cat ? cat.name : 'Gasto'}: ${e.description}`, lines, hash: expenseHash(e) });
+}
+
+/** Compra o gasto con detalle por cuenta: cada línea va a su cuenta (activo, inventario, gasto o costo); el IVA va a descontable
+ * si la empresa es responsable de IVA, y si no, se suma al valor de la línea. La retención y el saldo por pagar son del documento. */
+function postExpenseLines(db, e, ctx, { third, docRef, payable, retention, detail }) {
+  const { map, opts } = ctx;
+  const lines = [];
+  let iva = 0;
+  for (const l of detail) {
+    const account = ensureAccount(db, l.code, '519595');
+    const tax = l.tax || 0;
+    if (opts.ivaResponsible && tax > 0) { iva += tax; lines.push({ account, debit: l.amount, third, description: l.description || e.description, docRef }); }
+    else lines.push({ account, debit: l.amount + tax, third, description: l.description || e.description, docRef });
+  }
+  if (iva > 0) lines.push({ account: map.purchaseIVA, debit: iva, third, description: 'IVA descontable', docRef });
+  if (retention > 0) lines.push({ account: map.retentionPayable, credit: retention, third, description: 'Retención en la fuente practicada', docRef });
+  lines.push({ account: payable, credit: e.amount - retention, third, description: e.supplier_id ? 'Por pagar al proveedor' : 'Gasto por pagar', docRef });
+  return postEntry(db, { date: e.date, source: 'expense', sourceId: e.id, description: `${e.invoice_number ? 'Factura ' + e.invoice_number : 'Compra'}: ${e.description}`, lines, hash: expenseHash(e) });
 }
 
 /** Nómina: el gasto de nómina trae la liquidación con su desglose (sueldo, extras, auxilio, propinas, deducciones, anticipos). */
@@ -306,7 +329,8 @@ function syncLedger(db) {
     for (const e of db.prepare("SELECT e.* FROM expenses e LEFT JOIN journal_entries j ON j.source IN ('expense', 'payroll') AND j.source_id = e.id AND j.status = 'posted' WHERE j.id IS NULL AND e.voided_at IS NULL ORDER BY e.id").all()) safe(`gasto #${e.id}`, () => postExpense(db, e, ctx));
     for (const j of db.prepare("SELECT j.id FROM journal_entries j JOIN expenses e ON e.id = j.source_id WHERE j.source IN ('expense', 'payroll') AND j.status = 'posted' AND e.voided_at IS NOT NULL").all()) voidEntry(db, j.id, 'Gasto anulado');
     for (const j of db.prepare("SELECT j.id FROM journal_entries j LEFT JOIN expenses e ON e.id = j.source_id WHERE j.source IN ('expense', 'payroll') AND j.status = 'posted' AND e.id IS NULL").all()) voidEntry(db, j.id, 'Gasto eliminado');
-    for (const p of db.prepare("SELECT p.* FROM expense_payments p LEFT JOIN journal_entries j ON j.source = 'payment_out' AND j.source_id = p.id AND j.status = 'posted' WHERE j.id IS NULL ORDER BY p.id").all()) safe(`pago gasto #${p.id}`, () => postExpensePayment(db, p, ctx));
+    // Las notas crédito aplicadas a una factura ya tienen su propio asiento (la nota): no generan comprobante de egreso
+    for (const p of db.prepare("SELECT p.* FROM expense_payments p LEFT JOIN journal_entries j ON j.source = 'payment_out' AND j.source_id = p.id AND j.status = 'posted' WHERE j.id IS NULL AND p.method != 'credit_note' ORDER BY p.id").all()) safe(`pago gasto #${p.id}`, () => postExpensePayment(db, p, ctx));
     for (const j of db.prepare("SELECT j.id FROM journal_entries j LEFT JOIN expense_payments p ON p.id = j.source_id WHERE j.source = 'payment_out' AND j.status = 'posted' AND p.id IS NULL").all()) voidEntry(db, j.id, 'Pago eliminado');
     // Anticipos a empleados
     for (const a of db.prepare("SELECT a.* FROM advances a LEFT JOIN journal_entries j ON j.source = 'advance' AND j.source_id = a.id AND j.status = 'posted' WHERE j.id IS NULL ORDER BY a.id").all()) safe(`anticipo #${a.id}`, () => postAdvance(db, a, ctx));
@@ -348,7 +372,7 @@ function syncOnWrite(getDbFn) {
 /** Borra los asientos automáticos del rango y los vuelve a generar con la parametrización actual. */
 function rebuildLedger(db, from, to) {
   const tx = db.transaction(() => {
-    const ids = db.prepare("SELECT id FROM journal_entries WHERE source != 'manual' AND date BETWEEN ? AND ?").all(from, to).map(r => r.id);
+    const ids = db.prepare(`SELECT id FROM journal_entries WHERE source NOT IN (${HAND_SOURCES.map(() => '?').join(',')}) AND date BETWEEN ? AND ?`).all(...HAND_SOURCES, from, to).map(r => r.id);
     if (ids.length) {
       db.prepare(`DELETE FROM journal_lines WHERE entry_id IN (${ids.map(() => '?').join(',')})`).run(...ids);
       db.prepare(`DELETE FROM journal_entries WHERE id IN (${ids.map(() => '?').join(',')})`).run(...ids);

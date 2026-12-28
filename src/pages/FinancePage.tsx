@@ -17,6 +17,7 @@ import JournalTab from '@/components/finance/JournalTab';
 import LedgerReportsTab from '@/components/finance/LedgerReportsTab';
 import CarteraTab from '@/components/finance/CarteraTab';
 import { NiceSelect } from '@/components/ui/nice-select';
+import { AccountPicker, useMovementAccounts } from '@/components/finance/AccountPicker';
 
 /* ------------------------------------------------------------------ */
 /* Tipos y constantes                                                   */
@@ -28,7 +29,10 @@ const defaultGroup = (k: Kind): PlGroup => (({ cogs: 'cost', payroll: 'personnel
 type Tab = 'resumen' | 'contabilidad' | 'balances' | 'diario' | 'cartera' | 'plan' | 'gastos' | 'porpagar' | 'proveedores' | 'categorias';
 type Period = 'today' | 'week' | 'month' | 'last_month' | 'year' | 'custom';
 
-interface ExpenseCategory { id: number; name: string; emoji: string; kind: Kind; plGroup?: PlGroup; isSystem: boolean }
+interface ExpenseCategory { id: number; name: string; emoji: string; kind: Kind; plGroup?: PlGroup; isSystem: boolean; systemKey?: string }
+/** Línea del detalle por cuenta: cuenta del PUC, detalle, valor antes de IVA e IVA. */
+interface ExpenseLine { account: string; accountName?: string; description: string; amount: number; taxAmount: number }
+const isLinesCat = (c: ExpenseCategory) => c.systemKey === 'lines';
 interface Supplier {
   id: number; name: string; nit: string; phone: string; email: string; address: string; category: string; notes: string; active: boolean; totalPurchased: number; pendingAmount: number; purchases: number; lastPurchase: string | null;
   docType?: string; dv?: string; legalName?: string; personType?: string; city?: string; state?: string; country?: string; postalCode?: string; ciiu?: string; ivaResponsible?: boolean; regime?: string; creditDays?: number; retentionPct?: number; rutComplete?: boolean;
@@ -39,7 +43,7 @@ interface Expense {
   status: 'paid' | 'pending'; dueDate: string | null; paidAt: string | null; invoiceNumber: string; notes: string;
   fromCashRegister: boolean; source: string; overdue?: boolean; dueSoon?: boolean; taxAmount?: number;
   retention?: number; retentionPct?: number; paidAmount?: number; balance?: number; supportDoc?: boolean; supportDocNumber?: string | null; supportDocStatus?: string | null; invoiceDate?: string | null; supplierNit?: string | null; daysToDue?: number | null; voidedAt?: string | null; voidReason?: string | null; voidedBy?: string | null;
-  docId?: number | null; docName?: string | null;
+  docId?: number | null; docName?: string | null; lines?: ExpenseLine[];
 }
 
 const KIND_META: Record<Kind, { label: string; short: string; className: string }> = {
@@ -70,7 +74,7 @@ const pct = (part: number, total: number) => (total > 0 ? Math.round((part / tot
 /* ------------------------------------------------------------------ */
 /* Componentes auxiliares                                               */
 /* ------------------------------------------------------------------ */
-const Modal = ({ title, onClose, children, wide }: { title: string; onClose: () => void; children: any; wide?: boolean }) => {
+const Modal = ({ title, onClose, children, wide }: { title: string; onClose: () => void; children: any; wide?: boolean | 'xl' }) => {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
@@ -78,7 +82,7 @@ const Modal = ({ title, onClose, children, wide }: { title: string; onClose: () 
   }, [onClose]);
   return (
     <div className="fixed inset-0 !m-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4" onClick={onClose}>
-      <div className={cn('bg-white rounded-t-3xl sm:rounded-2xl w-full p-5 shadow-2xl space-y-3 max-h-[92vh] overflow-y-auto', wide ? 'max-w-2xl' : 'max-w-md')} onClick={e => e.stopPropagation()}>
+      <div className={cn('bg-white rounded-t-3xl sm:rounded-2xl w-full p-5 shadow-2xl space-y-3 max-h-[92vh] overflow-y-auto', wide === 'xl' ? 'max-w-4xl' : wide ? 'max-w-2xl' : 'max-w-md')} onClick={e => e.stopPropagation()}>
         <div className="flex items-center justify-between">
           <h4 className="font-bold text-sm text-brand-dark">{title}</h4>
           <button onClick={onClose} className="w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center"><X size={16} /></button>
@@ -120,14 +124,29 @@ const StatusPill = ({ e }: { e: Expense }) => {
 /* ------------------------------------------------------------------ */
 /* Modal de gasto                                                       */
 /* ------------------------------------------------------------------ */
+interface DraftLine { account: string; description: string; amount: string; taxAmount: string }
+const emptyDraft = (): DraftLine => ({ account: '', description: '', amount: '', taxAmount: '' });
+const draftUsed = (l: DraftLine) => Boolean(l.account || Number(l.amount) || Number(l.taxAmount) || l.description.trim());
+/** Líneas de la factura electrónica (XML) como punto de partida del detalle por cuenta: solo falta escoger la cuenta. */
+const draftsFromInvoice = (inv: SupplierInvoice): DraftLine[] => {
+  const ls: DraftLine[] = inv.lines.map(l => ({ account: '', description: `${l.description}${l.quantity && l.quantity !== 1 ? ` x${l.quantity}` : ''}`.slice(0, 160), amount: String(l.base || 0), taxAmount: l.tax ? String(l.tax) : '' }));
+  if (inv.otherTax > 0) ls.push({ account: '', description: 'Otros impuestos de la factura', amount: String(inv.otherTax), taxAmount: '' });
+  return ls.length ? ls : [emptyDraft()];
+};
+
 const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSaved }: {
   categories: ExpenseCategory[]; suppliers: Supplier[]; expense: Expense | null; isAdmin: boolean; onClose: () => void; onSaved: (e: Expense) => void;
 }) => {
   const currentShift = useStore(s => s.currentShift);
   const refreshCurrentShift = useStore(s => s.refreshCurrentShift);
+  const pickable = categories.filter(c => !isLinesCat(c));
+  // Detalle por cuenta (contador): varias líneas, cada una con su cuenta del PUC
+  const [byAccount, setByAccount] = useState(Boolean(expense?.lines?.length));
+  const [lines, setLines] = useState<DraftLine[]>(expense?.lines?.length ? expense.lines.map(l => ({ account: l.account, description: l.description || '', amount: String(l.amount || ''), taxAmount: l.taxAmount ? String(l.taxAmount) : '' })) : [emptyDraft(), emptyDraft()]);
+  const accounts = useMovementAccounts(isAdmin);
   const [form, setForm] = useState({
     date: expense?.date || getColombiaTodayStr(),
-    categoryId: expense?.categoryId || categories[0]?.id || 0,
+    categoryId: (expense && !expense.lines?.length && expense.categoryId) || pickable[0]?.id || 0,
     supplierId: expense?.supplierId || 0,
     description: expense?.description || '',
     amount: expense ? String(expense.amount) : '',
@@ -150,6 +169,7 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
   const onInvoice = (d: PurchaseDoc | null, inv: SupplierInvoice | null) => {
     setDoc(d); setInvoice(inv);
     if (!inv) return;
+    if (byAccount && inv.lines.length && !lines.some(l => l.account)) setLines(draftsFromInvoice(inv));
     const items = inv.lines.map(l => l.description).slice(0, 3).join(', ');
     set({
       supplierId: inv.supplier.id || 0, amount: String(inv.total), taxAmount: inv.iva ? String(inv.iva) : '', invoiceNumber: inv.number,
@@ -167,8 +187,26 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
   const canCash = form.paymentMethod === 'cash' && status === 'paid' && !expense;
   const supplier = supplierList.find(s => s.id === Number(form.supplierId));
   const retentionPct = form.retentionPct !== '' ? Number(form.retentionPct) || 0 : (supplier?.retentionPct || 0);
-  const retention = Math.round(((Number(form.amount) || 0) - (Number(form.taxAmount) || 0)) * retentionPct / 100);
-  const toPay = Math.max(0, (Number(form.amount) || 0) - retention);
+  const used = lines.filter(draftUsed);
+  const lineBase = used.reduce((a, l) => a + Math.round(Number(l.amount) || 0), 0);
+  const lineTax = used.reduce((a, l) => a + Math.round(Number(l.taxAmount) || 0), 0);
+  const total = byAccount ? lineBase + lineTax : (Number(form.amount) || 0);
+  const taxTotal = byAccount ? lineTax : (Number(form.taxAmount) || 0);
+  const retention = Math.round((total - taxTotal) * retentionPct / 100);
+  const toPay = Math.max(0, total - retention);
+  const linesOk = used.length > 0 && used.every(l => l.account && accounts.some(a => a.code === l.account) && Math.round(Number(l.amount) || 0) + Math.round(Number(l.taxAmount) || 0) > 0 && Number(l.amount) >= 0 && Number(l.taxAmount || 0) >= 0);
+  const description = form.description.trim() || (byAccount ? [form.invoiceNumber ? `Factura ${form.invoiceNumber}` : 'Compra', supplier?.name ? `de ${supplier.name}` : ''].filter(Boolean).join(' ') : '');
+  const canSave = description.length >= 2 && (byAccount ? linesOk : total > 0);
+  const updLine = (i: number, patch: Partial<DraftLine>) => setLines(ls => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
+  const switchMode = (on: boolean) => {
+    if (on === byAccount) return;
+    if (on && !lines.some(draftUsed)) {
+      if (invoice && invoice.lines.length) setLines(draftsFromInvoice(invoice));
+      else if (Number(form.amount) > 0) setLines([{ account: '', description: form.description, amount: String((Number(form.amount) || 0) - (Number(form.taxAmount) || 0)), taxAmount: form.taxAmount }, emptyDraft()]);
+    }
+    if (!on && lineBase + lineTax > 0) set({ amount: String(lineBase + lineTax), taxAmount: lineTax ? String(lineTax) : '' });
+    setByAccount(on);
+  };
 
   const quickAddSupplier = async () => {
     if (newSupplier.trim().length < 2) return;
@@ -193,7 +231,9 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
       const payload = {
         docId: doc?.id ?? null,
         date: form.date, categoryId: Number(form.categoryId), supplierId: supId,
-        description: form.description.trim(), amount: Number(form.amount), taxAmount: Number(form.taxAmount) || 0, paymentMethod: form.paymentMethod, status,
+        description, amount: total, taxAmount: taxTotal, paymentMethod: form.paymentMethod, status,
+        // Detalle por cuenta; [] = el gasto vuelve a ser de un solo concepto con su categoría
+        ...(byAccount ? { lines: used.map(l => ({ account: l.account, description: l.description.trim(), amount: Math.round(Number(l.amount) || 0), taxAmount: Math.round(Number(l.taxAmount) || 0) })) } : expense?.lines?.length ? { lines: [] } : {}),
         dueDate: status === 'pending' ? form.dueDate || null : null, invoiceNumber: form.invoiceNumber, notes: form.notes,
         fromCashRegister: canCash && form.fromCashRegister,
         retentionPct, invoiceDate: form.invoiceDate || null, supportDoc: form.supportDoc,
@@ -207,8 +247,14 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
   };
 
   return (
-    <Modal title={expense ? 'Editar gasto' : 'Registrar gasto o compra'} onClose={onClose} wide>
+    <Modal title={expense ? 'Editar gasto' : 'Registrar gasto o compra'} onClose={onClose} wide={byAccount ? 'xl' : true}>
       <InvoiceUpload doc={doc} onChange={onInvoice} />
+      {isAdmin && (
+        <div className="flex flex-wrap items-center gap-2" data-expense-mode>
+          <Chip active={!byAccount} onClick={() => switchMode(false)}>Un solo concepto (categoría)</Chip>
+          <Chip active={byAccount} onClick={() => switchMode(true)}><span data-mode-lines>Varias líneas con cuenta contable</span></Chip>
+        </div>
+      )}
       {invoice && (
         <div className="rounded-xl bg-brand-card border border-border p-3 text-xs space-y-1" data-invoice-summary>
           <p><b>Factura {invoice.number}</b>{invoice.supplier.name ? ` · ${invoice.supplier.name}` : ''} · total {formatPrice(invoice.total)}{invoice.iva ? ` · IVA ${formatPrice(invoice.iva)}` : ''}</p>
@@ -222,20 +268,55 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
           <label className={LABEL}>Fecha</label>
           <input type="date" value={form.date} onChange={e => set({ date: e.target.value })} className={INPUT} />
         </div>
-        <div>
-          <label className={LABEL}>Categoría</label>
-          <NiceSelect value={form.categoryId} onChange={e => set({ categoryId: Number(e.target.value) })} className={INPUT}>
-            {categories.map(c => <option key={c.id} value={c.id}>{c.emoji} {c.name}</option>)}
-          </NiceSelect>
-        </div>
+        {byAccount ? (
+          <div>
+            <label className={LABEL}>Total del documento</label>
+            <p className="px-3 py-2 rounded-lg bg-muted/40 font-mono text-base font-semibold" data-lines-total>{formatPrice(total)}</p>
+          </div>
+        ) : (
+          <div>
+            <label className={LABEL}>Categoría</label>
+            <NiceSelect value={form.categoryId} onChange={e => set({ categoryId: Number(e.target.value) })} className={INPUT}>
+              {pickable.map(c => <option key={c.id} value={c.id}>{c.emoji} {c.name}</option>)}
+            </NiceSelect>
+          </div>
+        )}
         <div className="sm:col-span-2">
           <label className={LABEL}>Descripción</label>
-          <input value={form.description} onChange={e => set({ description: e.target.value })} placeholder="Ej: compra de carne y pan, factura #123" className={INPUT} />
+          <input value={form.description} onChange={e => set({ description: e.target.value })} placeholder={byAccount ? (description || 'Ej: Factura 123 de Muebles XYZ: sillas, mesas y lámparas') : 'Ej: compra de carne y pan, factura #123'} className={INPUT} />
         </div>
-        <div>
-          <label className={LABEL}>Monto</label>
-          <input type="number" min={0} value={form.amount} onChange={e => set({ amount: e.target.value })} placeholder="0" className={cn(INPUT, 'font-mono text-base')} />
-        </div>
+        {byAccount && (
+          <div className="sm:col-span-2 space-y-1.5" data-expense-lines>
+            <p className="text-[11px] text-muted-foreground">Cada línea va a la cuenta que escojas: activos fijos (15…), inventarios (14…), gastos (51…, 52…, 53…) o costos (61…, 62…). Escribe el código o parte del nombre. Las líneas de activo no cuentan como gasto en el resumen.</p>
+            <div className="hidden sm:grid grid-cols-12 gap-1.5 text-[10px] font-semibold text-muted-foreground px-0.5">
+              <span className="col-span-4">Cuenta</span><span className="col-span-3">Detalle</span><span className="col-span-2 text-right">Valor antes de IVA</span><span className="col-span-2 text-right">IVA</span>
+            </div>
+            {lines.map((l, i) => (
+              <div key={i} className="grid grid-cols-12 gap-1.5 items-center" data-expense-line={i}>
+                <AccountPicker value={l.account} onChange={code => updLine(i, { account: code })} accounts={accounts} className="col-span-12 sm:col-span-4" />
+                <input value={l.description} onChange={e => updLine(i, { description: e.target.value })} placeholder="Detalle (opcional)" className={cn(INPUT, 'col-span-12 sm:col-span-3 py-1.5 text-xs')} data-line-desc />
+                <input type="number" min={0} value={l.amount} onChange={e => updLine(i, { amount: e.target.value })} placeholder="0" className={cn(INPUT, 'col-span-5 sm:col-span-2 py-1.5 text-xs font-mono text-right')} data-line-amount />
+                <div className="col-span-5 sm:col-span-2 relative">
+                  <input type="number" min={0} value={l.taxAmount} onChange={e => updLine(i, { taxAmount: e.target.value })} placeholder="0" className={cn(INPUT, 'py-1.5 text-xs font-mono text-right pl-9')} data-line-tax />
+                  <button type="button" title="IVA del 19 % sobre el valor" onClick={() => updLine(i, { taxAmount: String(Math.round((Number(l.amount) || 0) * 0.19)) })} className="absolute left-1 top-1/2 -translate-y-1/2 px-1 rounded text-[9px] font-bold text-brand-primary bg-brand-button/10">19%</button>
+                </div>
+                <button type="button" onClick={() => setLines(ls => (ls.length > 1 ? ls.filter((_, j) => j !== i) : [emptyDraft()]))} title="Quitar línea" className="col-span-2 sm:col-span-1 p-1.5 rounded text-muted-foreground hover:text-red-600 justify-self-end"><Trash2 size={13} /></button>
+              </div>
+            ))}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <button type="button" onClick={() => setLines(ls => [...ls, emptyDraft()])} className="text-xs text-brand-primary font-semibold flex items-center gap-1" data-add-line><Plus size={13} /> Agregar línea</button>
+              <p className="text-xs text-muted-foreground">Base {formatPrice(lineBase)} · IVA {formatPrice(lineTax)} · <b className="text-brand-dark">Total {formatPrice(total)}</b></p>
+            </div>
+            {invoice && invoice.total > 0 && invoice.total !== total && <p className="text-[11px] text-amber-700" data-lines-mismatch>El total de las líneas ({formatPrice(total)}) no coincide con el de la factura ({formatPrice(invoice.total)}).</p>}
+            {used.some(l => !l.account) && <p className="text-[11px] text-amber-700">Falta escoger la cuenta en {used.filter(l => !l.account).length} línea(s).</p>}
+          </div>
+        )}
+        {!byAccount && (
+          <div>
+            <label className={LABEL}>Monto</label>
+            <input type="number" min={0} value={form.amount} onChange={e => set({ amount: e.target.value })} placeholder="0" className={cn(INPUT, 'font-mono text-base')} />
+          </div>
+        )}
         <div>
           <label className={LABEL}>Proveedor (opcional)</label>
           <NiceSelect value={form.supplierId} onChange={e => set({ supplierId: Number(e.target.value) })} className={INPUT}>
@@ -281,10 +362,12 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
           <label className={LABEL}>Fecha de la factura</label>
           <input type="date" value={form.invoiceDate} onChange={e => set({ invoiceDate: e.target.value })} className={INPUT} />
         </div>
-        <div>
-          <label className={LABEL}>IVA incluido en el monto (opcional)</label>
-          <input type="number" min={0} value={form.taxAmount} onChange={e => set({ taxAmount: e.target.value })} placeholder="0" className={cn(INPUT, 'font-mono')} />
-        </div>
+        {!byAccount && (
+          <div>
+            <label className={LABEL}>IVA incluido en el monto (opcional)</label>
+            <input type="number" min={0} value={form.taxAmount} onChange={e => set({ taxAmount: e.target.value })} placeholder="0" className={cn(INPUT, 'font-mono')} />
+          </div>
+        )}
         <div>
           <label className={LABEL}>Retención en la fuente (% sobre la base)</label>
           <input type="number" min={0} max={100} step={0.1} value={form.retentionPct} onChange={e => set({ retentionPct: e.target.value })} placeholder={supplier?.retentionPct ? `${supplier.retentionPct} (del proveedor)` : '0'} className={cn(INPUT, 'font-mono')} />
@@ -309,11 +392,11 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
         )}
       </div>
       {error && <p className="text-xs text-red-600 font-medium">{error}</p>}
-      <button onClick={() => save(false)} disabled={saving || !form.description.trim() || !(Number(form.amount) > 0)}
+      <button onClick={() => save(false)} disabled={saving || !canSave} data-save-expense
         className="w-full py-2.5 rounded-xl gradient-primary text-primary-foreground text-sm font-bold disabled:opacity-40">
         {saving ? 'Guardando...' : expense ? 'Guardar cambios' : 'Registrar gasto'}
       </button>
-      {!expense && <button onClick={() => save(true)} disabled={saving || !form.description.trim() || !(Number(form.amount) > 0)} data-save-print className="w-full py-2.5 rounded-xl border-2 border-brand-primary text-brand-primary text-sm font-bold flex items-center justify-center gap-1.5 disabled:opacity-40"><Printer size={15} /> Guardar e imprimir comprobante</button>}
+      {!expense && <button onClick={() => save(true)} disabled={saving || !canSave} data-save-print className="w-full py-2.5 rounded-xl border-2 border-brand-primary text-brand-primary text-sm font-bold flex items-center justify-center gap-1.5 disabled:opacity-40"><Printer size={15} /> Guardar e imprimir comprobante</button>}
     </Modal>
   );
 };
@@ -526,7 +609,8 @@ async function printExpenseVoucher(e: Expense) {
     const d = await api.getExpensePayments(e.id);
     const x = d.expense, s = d.supplier, acc = d.account || {};
     const st = useStore.getState();
-    const PM: Record<string, string> = { cash: 'Efectivo', transfer: 'Transferencia', card: 'Tarjeta', credit: 'Crédito' };
+    const PM: Record<string, string> = { cash: 'Efectivo', transfer: 'Transferencia', card: 'Tarjeta', credit: 'Crédito', credit_note: 'Nota crédito' };
+    const dl = (d.lines || []) as ExpenseLine[];
     const base = x.amount - (x.taxAmount || 0);
     const rows = [
       ['Valor antes de IVA', base], ...(x.taxAmount ? [['IVA', x.taxAmount]] : []), ['Total de la factura / soporte', x.amount],
@@ -541,10 +625,11 @@ async function printExpenseVoucher(e: Expense) {
       ${x.voidedAt ? `<div class="void">ANULADO · ${escHtml(x.voidReason || '')} · ${escHtml(x.voidedBy || '')} ${fmtDate(String(x.voidedAt).slice(0, 10))}</div>` : ''}
       <div class="grid">
         <div class="box"><div class="lbl">Pagado a</div><b>${escHtml(s ? s.name : 'Sin proveedor')}</b><br>${s ? `${escHtml(s.docType || 'NIT')} ${escHtml(s.nit || '—')}${s.dv ? '-' + escHtml(s.dv) : ''}<br>${escHtml([s.address, s.city].filter(Boolean).join(', '))}${s.phone ? ' · ' + escHtml(s.phone) : ''}` : ''}</div>
-        <div class="box"><div class="lbl">Concepto</div><b>${escHtml(x.description)}</b><br>Categoría: ${escHtml(x.categoryName)}<br>Cuenta contable: ${escHtml(acc.code || '')} ${escHtml(acc.name || '')}</div>
+        <div class="box"><div class="lbl">Concepto</div><b>${escHtml(x.description)}</b>${dl.length ? '<br>Detalle por cuenta: ver líneas' : `<br>Categoría: ${escHtml(x.categoryName)}<br>Cuenta contable: ${escHtml(acc.code || '')} ${escHtml(acc.name || '')}`}</div>
         <div class="box"><div class="lbl">Soporte</div>${x.invoiceNumber ? 'Factura N.º ' + escHtml(x.invoiceNumber) : 'Sin factura'}${x.invoiceDate ? ' del ' + fmtDate(x.invoiceDate) : ''}${x.supportDocNumber ? '<br>Documento soporte ' + escHtml(x.supportDocNumber) : ''}</div>
         <div class="box"><div class="lbl">Estado</div>${x.status === 'paid' ? 'Pagado' : 'Pendiente por pagar'}${x.dueDate && x.status !== 'paid' ? ' · vence ' + fmtDate(x.dueDate) : ''}<br>Medio: ${PM[x.paymentMethod] || x.paymentMethod}${x.fromCashRegister ? ' · salió de la caja' : ''}</div>
       </div>
+      ${dl.length ? `<table><thead><tr><th>Cuenta</th><th>Detalle</th><th class="r">Valor antes de IVA</th><th class="r">IVA</th><th class="r">Total</th></tr></thead><tbody>${dl.map(l => `<tr><td>${escHtml(l.account)} ${escHtml(l.accountName || '')}</td><td>${escHtml(l.description || '')}</td><td class="r">${formatPrice(l.amount)}</td><td class="r">${l.taxAmount ? formatPrice(l.taxAmount) : ''}</td><td class="r">${formatPrice(l.amount + (l.taxAmount || 0))}</td></tr>`).join('')}</tbody></table>` : ''}
       <table><thead><tr><th>Detalle</th><th class="r">Valor</th></tr></thead><tbody>
         ${rows.map((r, i) => `<tr class="${i === rows.length - 1 ? 'tot' : ''}"><td>${escHtml(r[0])}</td><td class="r">${formatPrice(r[1])}</td></tr>`).join('')}
       </tbody></table>
@@ -621,7 +706,7 @@ const ExpensesTab = ({ categories, suppliers, isAdmin }: { categories: ExpenseCa
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-semibold text-brand-dark truncate"><span className="font-mono text-[11px] text-muted-foreground mr-1.5" data-expense-number>N.º {expenseNumber(e.number)}</span><span className={cn(e.voidedAt && 'line-through')}>{e.description}</span>{e.voidedAt && <span className="ml-1.5 px-1.5 py-0.5 rounded bg-red-100 text-red-700 text-[10px] font-bold" title={e.voidReason || ''}>ANULADO</span>}</p>
                     <p className="text-[11px] text-muted-foreground truncate">
-                      {fmtDate(e.date)} · {e.categoryName}{e.supplierName ? ` · ${e.supplierName}` : ''}{e.invoiceNumber ? ` · Fac. ${e.invoiceNumber}` : ''}{e.fromCashRegister ? ' · desde caja' : ''}{e.retention ? ` · ret. ${formatPrice(e.retention)}` : ''}{e.supportDocNumber ? ` · DS ${e.supportDocNumber}` : ''}
+                      {fmtDate(e.date)} · {e.lines?.length ? <span data-expense-lines-count>{e.categoryName} ({e.lines.length} {e.lines.length === 1 ? 'línea' : 'líneas'}: {[...new Set(e.lines.map(l => l.account))].join(', ')})</span> : e.categoryName}{e.supplierName ? ` · ${e.supplierName}` : ''}{e.invoiceNumber ? ` · Fac. ${e.invoiceNumber}` : ''}{e.fromCashRegister ? ' · desde caja' : ''}{e.retention ? ` · ret. ${formatPrice(e.retention)}` : ''}{e.supportDocNumber ? ` · DS ${e.supportDocNumber}` : ''}
                     </p>
                   </div>
                   <span className="hidden sm:flex items-center gap-1 text-[11px] text-muted-foreground"><PM size={12} /> {PAYMENT_META[e.paymentMethod]?.label}</span>
@@ -824,7 +909,7 @@ const CategoriesTab = ({ categories, reload }: { categories: ExpenseCategory[]; 
           <div><h3 className="font-bold text-sm">Categorías de gasto</h3><p className="text-[11px] text-muted-foreground">El tipo y el grupo definen dónde cae cada gasto en el estado de resultados.</p></div>
           <button onClick={() => { setForm({ id: null, name: '', emoji: '💸', kind: 'opex', plGroup: 'admin' }); setShowForm(true); }} className="text-xs text-primary font-medium flex items-center gap-1"><Plus size={14} /> Agregar</button>
         </div>
-        {categories.map(c => (
+        {categories.filter(c => !isLinesCat(c)).map(c => (
           <div key={c.id} className="flex items-center gap-2 p-2 rounded-lg bg-muted/30">
             <span className="text-lg">{c.emoji}</span>
             <span className="text-sm font-medium flex-1">{c.name}</span>

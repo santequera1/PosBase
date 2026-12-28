@@ -7,7 +7,8 @@ const { getDb } = require('../db');
 const { requireRole } = require('../auth');
 const L = require('../ledger');
 const { readAcctMap, readAcctOptions, saveAcctConfig, DEFAULT_MAP } = require('../accountingSchema');
-const { today, isDate } = require('../cashHelpers');
+const { today, now, isDate } = require('../cashHelpers');
+const ED = require('../expenseDocs');
 const { levelOf, parentOf, natureOf } = require('../puc');
 
 const router = Router();
@@ -39,7 +40,7 @@ router.get('/config', (req, res) => {
   res.json({
     map, labels: MAP_LABELS, defaults: DEFAULT_MAP, ...readAcctOptions(db),
     mapDetail: Object.keys(DEFAULT_MAP).map(k => ({ key: k, label: MAP_LABELS[k] || k, code: map[k], name: accounts[map[k]] || '(cuenta no existe)' })),
-    categories: db.prepare('SELECT id, name, emoji, kind, pl_group AS plGroup, account_code AS accountCode FROM expense_categories ORDER BY sort_order, name').all().map(c => ({ ...c, accountName: accounts[c.accountCode] || '' })),
+    categories: db.prepare("SELECT id, name, emoji, kind, pl_group AS plGroup, account_code AS accountCode FROM expense_categories WHERE COALESCE(system_key, '') != ? ORDER BY sort_order, name").all(ED.LINES_KEY).map(c => ({ ...c, accountName: accounts[c.accountCode] || '' })),
   });
 });
 router.put('/config', (req, res) => {
@@ -115,33 +116,92 @@ router.get('/entries', (req, res) => {
   const entries = db.prepare(sql).all(...params);
   const names = Object.fromEntries(L.accounts(db).map(a => [a.code, a.name]));
   const lines = entries.length ? db.prepare(`SELECT * FROM journal_lines WHERE entry_id IN (${entries.map(() => '?').join(',')}) ORDER BY id`).all(...entries.map(e => e.id)) : [];
+  // Notas crédito aplicadas a una factura de proveedor
+  const applied = new Map(entries.length ? db.prepare(`SELECT p.note_entry_id AS entryId, p.amount, e.id AS expenseId, e.number, e.invoice_number AS invoice FROM expense_payments p JOIN expenses e ON e.id = p.expense_id
+    WHERE p.note_entry_id IN (${entries.map(() => '?').join(',')})`).all(...entries.map(e => e.id)).map(r => [r.entryId, { expenseId: r.expenseId, number: r.number, invoice: r.invoice || '', amount: r.amount }]) : []);
   const byEntry = new Map();
   for (const l of lines) byEntry.set(l.entry_id, [...(byEntry.get(l.entry_id) || []), { id: l.id, account: l.account_code, accountName: names[l.account_code] || '', debit: l.debit, credit: l.credit, thirdType: l.third_type, thirdDoc: l.third_doc, thirdName: l.third_name, description: l.description, docRef: l.doc_ref }]);
-  res.json({ from, to, entries: entries.map(e => ({ id: e.id, number: e.number, date: e.date, source: e.source, sourceLabel: L.SOURCE_LABEL[e.source] || e.source, sourceId: e.source_id, description: e.description, status: e.status, createdBy: e.created_by, voidReason: e.void_reason, lines: byEntry.get(e.id) || [], total: (byEntry.get(e.id) || []).reduce((a, l) => a + l.debit, 0) })) });
+  res.json({ from, to, entries: entries.map(e => ({ id: e.id, number: e.number, date: e.date, source: e.source, sourceLabel: L.SOURCE_LABEL[e.source] || e.source, sourceId: e.source_id, description: e.description, status: e.status, createdBy: e.created_by, voidReason: e.void_reason, applied: applied.get(e.id) || null, lines: byEntry.get(e.id) || [], total: (byEntry.get(e.id) || []).reduce((a, l) => a + l.debit, 0) })) });
 });
+/** Tipos de comprobante que registra el contador: nota contable (M) y notas crédito/débito de proveedor y de cliente. */
+const NOTE_THIRD = { note_cp: 'supplier', note_dp: 'supplier', note_cc: 'customer', note_dc: 'customer' };
+function noteThird(db, t, type) {
+  if (!t || typeof t !== 'object') return null;
+  if (t.supplierId) {
+    const s = db.prepare('SELECT id, name, nit FROM suppliers WHERE id = ?').get(Number(t.supplierId));
+    return s ? { type: 'supplier', id: s.id, doc: s.nit || '', name: s.name } : null;
+  }
+  if (t.customerId) {
+    const c = db.prepare('SELECT id, name, document_id AS doc FROM customers WHERE id = ?').get(Number(t.customerId));
+    if (c) return { type: 'customer', id: c.id, doc: c.doc || '222222222222', name: c.name };
+  }
+  const doc = String(t.doc || '').trim().slice(0, 30), name = String(t.name || '').trim().slice(0, 120);
+  return doc || name ? { type: NOTE_THIRD[type] || t.type || 'other', id: null, doc, name } : null;
+}
+
 router.post('/entries', (req, res) => {
   const db = getDb();
+  const type = ED.HAND_SOURCES.includes(req.body.type) ? req.body.type : 'manual';
+  const isNote = type !== 'manual';
   const date = isDate(req.body.date) ? req.body.date : today(db);
+  // Tercero del documento (obligatorio en las notas): va en las líneas que no traen uno propio
+  const third = noteThird(db, req.body.third, type);
+  if (isNote && !third) return res.status(400).json({ error: NOTE_THIRD[type] === 'supplier' ? 'Escoge el proveedor de la nota' : 'Escribe el cliente de la nota (documento y nombre)' });
   const lines = (Array.isArray(req.body.lines) ? req.body.lines : []).map(l => ({
     account: String(l.account || '').trim(), debit: Math.round(Number(l.debit) || 0), credit: Math.round(Number(l.credit) || 0),
-    third: l.thirdDoc || l.thirdName ? { type: l.thirdType || 'other', id: l.thirdId || null, doc: l.thirdDoc || '', name: l.thirdName || '' } : null, description: l.description || '',
+    third: l.thirdDoc || l.thirdName ? { type: l.thirdType || 'other', id: l.thirdId || null, doc: l.thirdDoc || '', name: l.thirdName || '' } : third, description: l.description || '',
+    docRef: req.body.docRef ? String(req.body.docRef).slice(0, 60) : '',
   })).filter(l => l.account);
   if (lines.length < 2) return res.status(400).json({ error: 'Un asiento necesita al menos dos líneas' });
   for (const l of lines) {
+    if (l.debit < 0 || l.credit < 0) return res.status(400).json({ error: `La cuenta ${l.account} tiene un valor negativo` });
     if (l.debit > 0 && l.credit > 0) return res.status(400).json({ error: `La cuenta ${l.account} no puede tener débito y crédito en la misma línea` });
     if (l.account.length < 6) return res.status(400).json({ error: `Usa subcuentas o auxiliares (6 u 8 dígitos) para registrar movimientos: ${l.account}` });
   }
+  // Nota crédito de proveedor aplicada a una factura pendiente: le baja el saldo por pagar
+  let apply = null;
+  if (type === 'note_cp' && req.body.expenseId) {
+    const e = db.prepare('SELECT id, number, supplier_id AS supplierId, amount, COALESCE(retention, 0) AS retention, COALESCE(paid_amount, 0) AS paid, voided_at AS voidedAt, invoice_number AS invoice FROM expenses WHERE id = ?').get(Number(req.body.expenseId));
+    if (!e || e.voidedAt) return res.status(400).json({ error: 'La factura no existe o está anulada' });
+    if (third.type === 'supplier' && third.id && e.supplierId && e.supplierId !== third.id) return res.status(400).json({ error: 'Esa factura es de otro proveedor' });
+    const balance = e.amount - e.retention - e.paid;
+    if (balance <= 0) return res.status(400).json({ error: 'Esa factura ya no tiene saldo pendiente' });
+    const map = readAcctMap(db);
+    const payable = e.supplierId ? map.supplierPayable : map.expensePayable;
+    const payableDebit = lines.filter(l => l.account === payable).reduce((a, l) => a + l.debit - l.credit, 0);
+    if (payableDebit <= 0) return res.status(400).json({ error: `Para aplicarla a la factura, la nota debe debitar la cuenta por pagar ${payable}` });
+    const amount = Math.min(payableDebit, balance);
+    if (payableDebit > balance) return res.status(400).json({ error: `La nota debita ${payableDebit} a la cuenta por pagar y la factura solo debe ${balance}` });
+    apply = { e, amount };
+  }
   try {
-    const id = L.postEntry(db, { date, source: 'manual', sourceId: null, description: String(req.body.description || 'Comprobante de contabilidad'), lines, createdBy: req.user?.name || '' });
-    res.status(201).json({ id, ...db.prepare('SELECT number, date, description FROM journal_entries WHERE id = ?').get(id) });
+    const createdBy = req.user?.name || '';
+    const id = db.transaction(() => {
+      const entryId = L.postEntry(db, { date, source: type, sourceId: apply ? apply.e.id : null, description: String(req.body.description || L.SOURCE_LABEL[type]), lines, createdBy });
+      if (apply) {
+        const number = db.prepare('SELECT number FROM journal_entries WHERE id = ?').get(entryId).number;
+        db.prepare("INSERT INTO expense_payments (expense_id, date, amount, method, notes, created_by, note_entry_id) VALUES (?, ?, ?, 'credit_note', ?, ?, ?)").run(apply.e.id, date, apply.amount, `Nota crédito ${number}`, createdBy, entryId);
+        ED.refreshExpenseBalance(db, apply.e.id, now(db));
+      }
+      return entryId;
+    })();
+    res.status(201).json({ id, ...db.prepare('SELECT number, date, description, source FROM journal_entries WHERE id = ?').get(id) });
   } catch (e) { res.status(400).json({ error: e.message }); }
 });
 router.post('/entries/:id/void', (req, res) => {
   const db = getDb();
   const e = db.prepare('SELECT * FROM journal_entries WHERE id = ?').get(Number(req.params.id));
   if (!e) return res.status(404).json({ error: 'Asiento no encontrado' });
-  if (e.source !== 'manual') return res.status(400).json({ error: 'Los asientos automáticos se anulan anulando el documento que los originó (pedido, gasto, pago)' });
-  L.voidEntry(db, e.id, req.body.reason || 'Anulado manualmente');
+  if (!ED.HAND_SOURCES.includes(e.source)) return res.status(400).json({ error: 'Los asientos automáticos se anulan anulando el documento que los originó (pedido, gasto, pago)' });
+  if (e.status !== 'posted') return res.status(400).json({ error: 'Este comprobante ya está anulado' });
+  db.transaction(() => {
+    L.voidEntry(db, e.id, req.body.reason || 'Anulado manualmente');
+    // Si era una nota crédito aplicada a una factura, la factura vuelve a deber ese valor
+    for (const p of db.prepare('SELECT id, expense_id AS expenseId FROM expense_payments WHERE note_entry_id = ?').all(e.id)) {
+      db.prepare('DELETE FROM expense_payments WHERE id = ?').run(p.id);
+      ED.refreshExpenseBalance(db, p.expenseId, now(db));
+    }
+  })();
   res.json({ ok: true });
 });
 router.post('/sync', (req, res) => res.json(L.syncLedger(getDb())));
@@ -179,7 +239,7 @@ router.get('/summary', (req, res) => {
   const { from, to } = range(req);
   const tb = L.trialBalance(db, { from, to, level: 1 });
   const entries = db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE status = 'posted' AND date >= ? AND date <= ?").get(from, to).n;
-  const manual = db.prepare("SELECT COUNT(*) AS n FROM journal_entries WHERE status = 'posted' AND source = 'manual' AND date >= ? AND date <= ?").get(from, to).n;
+  const manual = db.prepare(`SELECT COUNT(*) AS n FROM journal_entries WHERE status = 'posted' AND source IN (${ED.HAND_SOURCES.map(() => '?').join(',')}) AND date >= ? AND date <= ?`).get(...ED.HAND_SOURCES, from, to).n;
   res.json({ from, to, entries, manual, balanced: tb.balanced, debits: tb.totals.debits, credits: tb.totals.credits, syncErrors: sync.errors, receivables: L.agingReceivables(db, { date: to }).total, payables: L.agingPayables(db, { date: to }).total });
 });
 

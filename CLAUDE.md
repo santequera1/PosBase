@@ -32,7 +32,7 @@ Registro de instalaciones en el VPS: `/home/ubuntu/apps/pos-instancias.tsv` (slu
 - Impresión térmica: en red (agente ESC/POS) `server/src/printing.js`; navegador (respaldo) `src/lib/{thermalPrint,restaurantPrint,netPrint}.ts`.
 - Factura electrónica (Factus v1/v2): `server/src/factus.js`, `src/components/ElectronicInvoiceModal.tsx`.
 - Personal y nómina (asistencia, propinas, anticipos, préstamos, consumos, novedades, liquidaciones): `server/src/routes/staff.js`, `server/src/payrollExtras.js`, `server/src/payroll.js`, `src/pages/StaffPage.tsx`, `src/components/staff/*`; "Mi cuenta" del colaborador `src/pages/MyAccountPage.tsx`, comprobante `src/lib/payslip.ts`.
-- Contabilidad (PUC, asientos automáticos): `server/src/ledger.js`, `server/src/accounting*.js`.
+- Contabilidad (PUC, asientos automáticos): `server/src/ledger.js`, `server/src/accounting*.js`. Compras con detalle por cuenta (varias líneas, cada una con su cuenta) y notas crédito/débito de proveedor y cliente (NCP, NDP, NCC, NDC): `server/src/expenseDocs.js`, `src/components/finance/{JournalTab,AccountPicker}.tsx`.
 - Inventario y recetas: `server/src/inventory.js`, `src/components/inventory/InventoryModule.tsx`.
 - Permisos y perfiles (admin, cajero, mesero, cocina, domiciliario): `server/src/permissions.js`, `src/lib/permissions.ts`.
 - Instalación nueva: asistente `/setup` (`server/src/routes/setup.js`, `src/pages/SetupPage.tsx`). Una base recién creada queda con `setupPending=1` y no deja iniciar sesión hasta completarlo.

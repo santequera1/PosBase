@@ -132,15 +132,21 @@ function buildAccounting(db, range) {
     FROM expenses e JOIN expense_categories c ON c.id = e.category_id LEFT JOIN suppliers s ON s.id = e.supplier_id
     WHERE e.date BETWEEN ? AND ? AND e.voided_at IS NULL ORDER BY e.date, e.id
   `).all(from, to);
-  const purchases = expenseRows.map(e => ({
+  // Compras con detalle por cuenta: la categoría muestra las cuentas de sus líneas
+  const ED = require('./expenseDocs');
+  const withLines = ED.attachLines(db, expenseRows);
+  const purchases = withLines.map(e => ({
     ...e, base: e.amount - e.taxAmount, methodLabel: PAYMENT_LABEL[e.method] || e.method, statusLabel: e.status === 'paid' ? 'Pagado' : 'Pendiente',
+    ...(e.lines ? { kind: 'lines', category: `Por cuenta: ${[...new Set(e.lines.map(l => `${l.account} ${l.accountName}`))].join('; ')}`.slice(0, 160) } : {}),
   }));
+  // Para costos y gastos se usan las partes: los gastos con detalle se reparten por línea y las líneas de activo no son gasto
+  const parts = ED.expenseParts(db, from, to);
   const pTotals = purchases.reduce((a, e) => {
     a.count++; a.total += e.amount; a.tax += e.taxAmount; a.base += e.base;
     if (e.status === 'pending') a.pending += e.amount;
-    a.byKind[e.kind] = (a.byKind[e.kind] || 0) + e.amount;
     return a;
   }, { count: 0, total: 0, tax: 0, base: 0, pending: 0, byKind: {} });
+  for (const p of parts) pTotals.byKind[p.kind] = (pTotals.byKind[p.kind] || 0) + p.amount;
 
   /* ---------- Nómina pagada en el período ---------- */
   const payrollRows = db.prepare(`
@@ -180,11 +186,11 @@ function buildAccounting(db, range) {
   const incomeTaxRate = Math.max(0, Math.min(100, Number(readSettings(db, ['incomeTaxRate']).incomeTaxRate) || 0));
   const GROUP_LABEL = { cost: 'Costo de ventas (insumos y empaques)', personnel: 'Gastos de personal (nómina)', admin: 'Gastos administrativos', sales: 'Gastos de ventas', financial: 'Gastos financieros (bancos, comisiones, intereses)', other: 'Otros gastos operativos' };
   const byGroup = {}, catByGroup = {};
-  for (const e of purchases) {
+  for (const e of parts) {
     const g = e.plGroup || 'admin';
     byGroup[g] = (byGroup[g] || 0) + e.amount;
     catByGroup[g] = catByGroup[g] || {};
-    catByGroup[g][e.category] = (catByGroup[g][e.category] || 0) + e.amount;
+    catByGroup[g][e.name] = (catByGroup[g][e.name] || 0) + e.amount;
   }
   const detail = g => Object.entries(catByGroup[g] || {}).map(([name, total]) => ({ name, total })).sort((a, b) => b.total - a.total);
   const grossSales = gross + discounts;

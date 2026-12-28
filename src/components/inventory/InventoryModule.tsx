@@ -417,7 +417,7 @@ export const PurchaseModal = ({ preset, onClose, onSaved }: { preset?: any; onCl
   };
   useEffect(() => {
     api.getIngredients().then(setIngs).catch(() => {}); api.getSuppliers().then(setSuppliers).catch(() => {});
-    api.getExpenseCategories().then(cs => { const list = cs.filter((c: any) => c.kind !== 'payroll'); setCats(list); const mp = list.find((c: any) => c.plGroup === 'cost' || /materia|insumo/i.test(c.name)); setCategoryId((mp || list[0] || { id: 0 }).id); }).catch(() => {});
+    api.getExpenseCategories().then(cs => { const list = cs.filter((c: any) => c.kind !== 'payroll' && c.systemKey !== 'lines'); setCats(list); const mp = list.find((c: any) => c.plGroup === 'cost' || /materia|insumo/i.test(c.name)); setCategoryId((mp || list[0] || { id: 0 }).id); }).catch(() => {});
   }, []);
   const setLine = (k: number, p: any) => setLines(ls => ls.map((l, i) => (i === k ? { ...l, ...p } : l)));
   const valid = lines.filter(l => l.ingredientId && Number(l.quantity) > 0);

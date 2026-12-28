@@ -169,8 +169,8 @@ const PaymentModal = ({ side, doc, isAdmin, onClose, onDone }: { side: Side; doc
           <ul className="divide-y divide-border rounded-lg border border-border">
             {history.map(p => (
               <li key={p.id} className="flex items-center gap-2 px-3 py-1.5 text-xs">
-                <span className="text-muted-foreground w-20">{fmtDate(p.date)}</span><span className="flex-1">{METHODS[p.method]?.label || p.method}{p.notes ? ` · ${p.notes}` : ''}</span><span className="font-semibold">{formatPrice(p.amount)}</span>
-                {isAdmin && <button onClick={() => removePayment(p)} className="p-1 text-muted-foreground hover:text-red-600"><Trash2 size={12} /></button>}
+                <span className="text-muted-foreground w-20">{fmtDate(p.date)}</span><span className="flex-1">{p.method === 'credit_note' ? (p.notes || 'Nota crédito') : <>{METHODS[p.method]?.label || p.method}{p.notes ? ` · ${p.notes}` : ''}</>}</span><span className="font-semibold">{formatPrice(p.amount)}</span>
+                {isAdmin && p.method !== 'credit_note' && <button onClick={() => removePayment(p)} className="p-1 text-muted-foreground hover:text-red-600"><Trash2 size={12} /></button>}
               </li>
             ))}
           </ul>

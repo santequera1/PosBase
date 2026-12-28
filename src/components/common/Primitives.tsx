@@ -14,7 +14,7 @@ export const fmtDate = (d?: string | null) => {
 
 export const fmtTime = (d?: string | null) => (d ? d.slice(11, 16) : '—');
 
-export const Modal = ({ title, onClose, children, wide }: { title: string; onClose: () => void; children: any; wide?: boolean }) => {
+export const Modal = ({ title, onClose, children, wide }: { title: string; onClose: () => void; children: any; wide?: boolean | 'xl' }) => {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
     window.addEventListener('keydown', onKey);
@@ -24,7 +24,7 @@ export const Modal = ({ title, onClose, children, wide }: { title: string; onClo
   return createPortal(
     <div className="fixed inset-0 !m-0 z-50 bg-black/50 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
       {/* Solo se cierra con la X o con Esc: un clic afuera por error no debe perder lo que se estaba escribiendo */}
-      <div className={cn('bg-white rounded-t-3xl sm:rounded-2xl w-full p-5 shadow-2xl space-y-3 max-h-[92dvh] overflow-y-auto overscroll-contain', wide ? 'max-w-2xl' : 'max-w-md')} onClick={e => e.stopPropagation()}
+      <div className={cn('bg-white rounded-t-3xl sm:rounded-2xl w-full p-5 shadow-2xl space-y-3 max-h-[92dvh] overflow-y-auto overscroll-contain', wide === 'xl' ? 'max-w-4xl' : wide ? 'max-w-2xl' : 'max-w-md')} onClick={e => e.stopPropagation()}
         onFocusCapture={e => { const t = e.target as HTMLElement; if (t.matches('input:not([type=checkbox]):not([type=radio]), textarea')) setTimeout(() => t.scrollIntoView({ block: 'center', behavior: 'smooth' }), 350); }}>
         <div className="flex items-center justify-between">
           <h4 className="font-bold text-sm text-brand-dark">{title}</h4>

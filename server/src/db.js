@@ -28,6 +28,7 @@ function getDb() {
     require('./inventory').initInventory(db);
     require('./modifiers').initModifiers(db);
     require('./purchaseDocs').initPurchaseDocs(db);
+    require('./expenseDocs').initExpenseDocs(db);
     seedIfEmpty();
     syncSpecialProducts();
     backfillOrderCashier(db);

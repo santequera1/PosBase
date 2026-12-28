@@ -204,7 +204,7 @@ const AccountingTab = () => {
   const fileSuffix = data ? `${data.period.from}_a_${data.period.to}` : '';
   const taxName = data?.tax?.type === 'none' ? 'Impuesto' : (data?.tax?.type || '').toUpperCase();
 
-  const kindName: Record<string, string> = { cogs: 'Insumos', opex: 'Operativo', payroll: 'Nómina', other: 'Otro' };
+  const kindName: Record<string, string> = { cogs: 'Insumos', opex: 'Operativo', payroll: 'Nómina', other: 'Otro', lines: 'Detalle por cuenta' };
   const sheetSalesByDay = () => ({ name: 'Ventas diario', headers: ['Fecha', 'Comprobantes', 'Base', taxName, 'Total', 'Efectivo', 'Tarjeta débito', 'Tarjeta crédito', 'Transferencia', 'Plataforma', 'Por cobrar'],
     rows: data.sales.byDay.map((d: any) => [csvDate(d.date), d.count, d.base, d.tax, d.total, d.cash, d.debit, d.credit, d.transfer, d.platform || 0, d.onCredit || 0]) });
   const sheetOrders = () => ({ name: 'Comprobantes', headers: ['Fecha', 'Hora', 'Comprobante', 'Vendedor', 'Turno', 'Tipo de venta', 'Canal', 'Cliente', 'Documento', 'Medio de pago', 'Detalle del pago', 'Efectivo', 'Tarjeta débito', 'Tarjeta crédito', 'Transferencia', 'Plataforma', 'Por cobrar', 'Propina', 'Estado', 'Subtotal', 'Descuento', 'Base', taxName, 'Total', 'Factura electrónica', 'N.º factura electrónica', 'Fecha de la factura'],
@@ -239,7 +239,7 @@ const AccountingTab = () => {
     setTimeout(cleanup, 60000);
   };
 
-  const kindLabel: Record<string, string> = { cogs: 'Insumos', opex: 'Operativo', payroll: 'Nómina', other: 'Otro' };
+  const kindLabel: Record<string, string> = { cogs: 'Insumos', opex: 'Operativo', payroll: 'Nómina', other: 'Otro', lines: 'Detalle por cuenta' };
   const ordersToShow = data ? (showAllOrders ? data.sales.orders : data.sales.orders.slice(0, 50)) : [];
   const validOrders: any[] = data ? data.sales.orders.filter((o: any) => o.status !== 'Anulado') : [];
 

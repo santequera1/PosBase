@@ -3,6 +3,7 @@ const { getDb } = require('../db');
 const { requireRole, requirePerm } = require('../auth');
 const { registerCashWithdrawal, removeCashMovementIfOpen, today, now, isDate } = require('../cashHelpers');
 const L = require('../ledger');
+const ED = require('../expenseDocs');
 
 const router = Router();
 router.use(requirePerm('finance'));
@@ -16,7 +17,7 @@ const defaultGroup = kind => ({ cogs: 'cost', payroll: 'personnel', other: 'othe
 const PAYMENT_METHODS = ['cash', 'transfer', 'card', 'credit'];
 const MONTHS_ES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic'];
 
-const CAT_SELECT = 'SELECT id, name, emoji, kind, pl_group AS plGroup, sort_order AS sortOrder, is_system AS isSystem FROM expense_categories';
+const CAT_SELECT = "SELECT id, name, emoji, kind, pl_group AS plGroup, sort_order AS sortOrder, is_system AS isSystem, COALESCE(system_key, '') AS systemKey FROM expense_categories";
 const SUP_SELECT = `SELECT id, name, nit, phone, email, address, category, notes, active, created_at AS createdAt,
   COALESCE(doc_type, '') AS docType, COALESCE(dv, '') AS dv, COALESCE(legal_name, '') AS legalName, COALESCE(first_name, '') AS firstName, COALESCE(last_name, '') AS lastName,
   COALESCE(person_type, '') AS personType, COALESCE(city, '') AS city, COALESCE(state, '') AS state, COALESCE(country, 'Colombia') AS country, COALESCE(postal_code, '') AS postalCode,
@@ -230,15 +231,7 @@ function recordExpensePayment(db, expense, { date, amount, method, notes, cashMo
   refreshExpenseBalance(db, expense.id);
   return Number(info.lastInsertRowid);
 }
-function refreshExpenseBalance(db, id) {
-  const e = db.prepare('SELECT amount, COALESCE(retention, 0) AS retention, payment_method AS pm, paid_at AS paidAt FROM expenses WHERE id = ?').get(id);
-  if (!e) return;
-  const paid = db.prepare('SELECT COALESCE(SUM(amount), 0) AS s, MAX(date) AS last, (SELECT method FROM expense_payments WHERE expense_id = ? ORDER BY id DESC LIMIT 1) AS lastMethod FROM expense_payments WHERE expense_id = ?').get(id, id);
-  const due = e.amount - e.retention;
-  const status = paid.s >= due ? 'paid' : 'pending';
-  db.prepare('UPDATE expenses SET paid_amount = ?, status = ?, paid_at = CASE WHEN ? = \'paid\' THEN COALESCE(paid_at, ?) ELSE NULL END, payment_method = ? WHERE id = ?')
-    .run(paid.s, status, status, paid.last ? `${paid.last} 12:00:00` : now(db), status === 'paid' ? (paid.lastMethod || e.pm) : (paid.s > 0 ? (paid.lastMethod || e.pm) : 'credit'), id);
-}
+const refreshExpenseBalance = (db, id) => ED.refreshExpenseBalance(db, id, now(db));
 
 router.get('/expenses', STAFF, (req, res) => {
   const db = getDb();
@@ -254,7 +247,7 @@ router.get('/expenses', STAFF, (req, res) => {
   if (search) { sql += ' AND (LOWER(e.description) LIKE ? OR LOWER(COALESCE(s.name, \'\')) LIKE ? OR e.invoice_number LIKE ? OR CAST(e.number AS TEXT) = ?)'; const s = `%${String(search).toLowerCase()}%`; params.push(s, s, s, String(Number(String(search).replace(/\D/g, '')) || '')); }
   sql += ' ORDER BY e.date DESC, e.id DESC LIMIT ?';
   params.push(limit);
-  const rows = db.prepare(sql).all(...params).map(mapExpense);
+  const rows = ED.attachLines(db, db.prepare(sql).all(...params).map(mapExpense));
   const total = rows.filter(r => !r.voidedAt).reduce((a, r) => a + r.amount, 0);
   res.json({ expenses: rows, total, count: rows.length });
 });
@@ -298,9 +291,40 @@ function validateExpense(db, body, cur = null) {
   return { date, categoryId, supplierId, description, amount, paymentMethod, status, dueDate: finalDue, invoiceNumber, notes, taxAmount, retention, retentionPct, invoiceDate, supportDoc, docId };
 }
 
+/**
+ * Detalle por cuenta: varias líneas en un solo documento, cada una con su cuenta del PUC (lo usa el contador, solo administrador).
+ * Devuelve el cuerpo con el total, el IVA y la categoría interna calculados a partir de las líneas.
+ * lines: null = no se toca el detalle; [] = el gasto queda sin detalle (normal, con su categoría).
+ */
+function linesPayload(db, req, cur = null) {
+  const linesCat = ED.linesCategoryId(db);
+  let raw = req.body.lines;
+  if (raw === undefined && cur) {
+    const existing = ED.linesOf(db, cur.id);
+    if (existing.length) raw = existing;
+  }
+  if (raw !== undefined && !Array.isArray(raw)) return { error: 'Detalle por cuenta inválido' };
+  if (!raw || !raw.length) {
+    const cat = req.body.categoryId !== undefined ? Number(req.body.categoryId) : (cur ? cur.categoryId : 0);
+    if (cat === linesCat) return { error: 'Escoge la categoría del gasto, o agrega las líneas del detalle por cuenta' };
+    return { body: req.body, lines: raw === undefined ? null : [], sig: null };
+  }
+  if (req.user?.role !== 'admin') return { error: 'Solo el administrador puede registrar el detalle por cuenta' };
+  const p = ED.prepareLines(db, raw, req.body.description !== undefined ? req.body.description : (cur ? cur.description : ''));
+  if (p.error) return { error: p.error };
+  return { body: { ...req.body, amount: p.amount, taxAmount: p.taxAmount, categoryId: linesCat }, lines: p.lines, sig: p.sig };
+}
+const expenseOut = (db, id) => ED.attachLines(db, [mapExpense(db.prepare(`${EXP_SELECT} WHERE e.id = ?`).get(id))])[0];
+function creditNoteBlock(db, id, action) {
+  const notes = ED.creditNotesOf(db, id);
+  return notes.length ? `Esta factura tiene aplicada la nota crédito ${notes.map(n => n.number || '').filter(Boolean).join(', ')}. Para ${action}, anula primero la nota en Finanzas → Libro diario.` : null;
+}
+
 router.post('/expenses', STAFF, (req, res) => {
   const db = getDb();
-  const v = validateExpense(db, req.body);
+  const lp = linesPayload(db, req);
+  if (lp.error) return res.status(400).json({ error: lp.error });
+  const v = validateExpense(db, lp.body);
   if (v.error) return res.status(400).json({ error: v.error });
   const fromCash = Boolean(req.body.fromCashRegister) && v.paymentMethod === 'cash' && v.status === 'paid';
   let cashMovementId = null;
@@ -318,10 +342,10 @@ router.post('/expenses', STAFF, (req, res) => {
     v.status === 'paid' ? now(db) : null, v.invoiceNumber, v.notes, fromCash ? 1 : 0, cashMovementId, req.user?.name || '', v.retention, v.retentionPct, v.invoiceDate, v.supportDoc);
   const id = Number(info.lastInsertRowid);
   db.prepare('UPDATE expenses SET branch_id = ?, doc_id = ? WHERE id = ?').run(require('../branches').currentBranch(), v.docId, id);
+  if (lp.lines && lp.lines.length) ED.saveLines(db, id, lp.lines, lp.sig);
   if (v.status === 'paid') recordExpensePayment(db, { id }, { date: v.date, amount: payable, method: v.paymentMethod, notes: 'Pago registrado con el gasto', cashMovementId, createdBy: req.user?.name });
   if (v.supportDoc) issueSupportDoc(db, id);
-  const row = db.prepare(`${EXP_SELECT} WHERE e.id = ?`).get(id);
-  res.status(201).json(mapExpense(row));
+  res.status(201).json(expenseOut(db, id));
 });
 
 router.put('/expenses/:id', ADMIN, (req, res) => {
@@ -331,7 +355,11 @@ router.put('/expenses/:id', ADMIN, (req, res) => {
   if (!cur) return res.status(404).json({ error: 'Gasto no encontrado' });
   if (cur.voidedAt) return res.status(400).json({ error: 'Este gasto está anulado; no se puede editar' });
   if (cur.source !== 'manual') return res.status(400).json({ error: 'Este gasto lo generó el módulo de nómina; edítalo desde allí' });
-  const v = validateExpense(db, req.body, cur);
+  const blocked = creditNoteBlock(db, id, 'editarla');
+  if (blocked) return res.status(400).json({ error: blocked });
+  const lp = linesPayload(db, req, cur);
+  if (lp.error) return res.status(400).json({ error: lp.error });
+  const v = validateExpense(db, lp.body, cur);
   if (v.error) return res.status(400).json({ error: v.error });
   const paidAt = v.status === 'paid' ? (cur.paidAt || now(db)) : null;
   db.prepare(`
@@ -339,6 +367,7 @@ router.put('/expenses/:id', ADMIN, (req, res) => {
       retention = ?, retention_pct = ?, invoice_date = ?, support_doc = ?, doc_id = ?
     WHERE id = ?
   `).run(v.date, v.categoryId, v.supplierId, v.description, v.amount, v.taxAmount, v.paymentMethod, v.status, v.dueDate, paidAt, v.invoiceNumber, v.notes, v.retention, v.retentionPct, v.invoiceDate, v.supportDoc, v.docId, id);
+  if (lp.lines) ED.saveLines(db, id, lp.lines, lp.sig);
   const payable = v.amount - v.retention;
   if (cur.cashMovementId && payable !== cur.amount - cur.retention) {
     db.prepare('UPDATE cash_movements SET amount = ?, reason = ? WHERE id = ?').run(payable, `Gasto: ${v.description}`, cur.cashMovementId);
@@ -356,7 +385,7 @@ router.put('/expenses/:id', ADMIN, (req, res) => {
     if (cur.status === 'paid' && v.status === 'pending') db.prepare("UPDATE expenses SET status = 'pending', paid_at = NULL, payment_method = CASE WHEN paid_amount > 0 THEN payment_method ELSE 'credit' END WHERE id = ?").run(id);
   }
   if (v.supportDoc && !cur.supportDocNumber) issueSupportDoc(db, id);
-  res.json(mapExpense(db.prepare(`${EXP_SELECT} WHERE e.id = ?`).get(id)));
+  res.json(expenseOut(db, id));
 });
 
 /** Pago total o abono parcial de un gasto / factura de proveedor (cuentas por pagar). */
@@ -390,13 +419,14 @@ router.get('/expenses/:id/payments', STAFF, (req, res) => {
   if (!cur) return res.status(404).json({ error: 'Gasto no encontrado' });
   const supplier = cur.supplierId ? db.prepare("SELECT name, nit, COALESCE(dv, '') AS dv, COALESCE(doc_type, '') AS docType, address, COALESCE(city, '') AS city, phone, email FROM suppliers WHERE id = ?").get(cur.supplierId) : null;
   const cat = db.prepare('SELECT c.account_code AS code, a.name FROM expense_categories c LEFT JOIN accounts a ON a.code = c.account_code WHERE c.id = ?').get(cur.categoryId) || {};
-  res.json({ expense: mapExpense(cur), supplier, account: cat, payments: db.prepare(`${EXP_PAY_SELECT} WHERE expense_id = ? ORDER BY date, id`).all(cur.id) });
+  res.json({ expense: mapExpense(cur), supplier, account: cat, lines: ED.linesOf(db, cur.id), payments: db.prepare(`${EXP_PAY_SELECT} WHERE expense_id = ? ORDER BY date, id`).all(cur.id) });
 });
 
 router.delete('/expenses/:id/payments/:pid', ADMIN, (req, res) => {
   const db = getDb();
   const p = db.prepare(`${EXP_PAY_SELECT} WHERE id = ? AND expense_id = ?`).get(Number(req.params.pid), Number(req.params.id));
   if (!p) return res.status(404).json({ error: 'Abono no encontrado' });
+  if (p.method === 'credit_note') return res.status(400).json({ error: 'Este abono es una nota crédito: anúlala en Finanzas → Libro diario' });
   removeCashMovementIfOpen(db, p.cashMovementId);
   db.prepare('DELETE FROM expense_payments WHERE id = ?').run(p.id);
   refreshExpenseBalance(db, p.expenseId);
@@ -431,6 +461,8 @@ router.post('/expenses/:id/void', STAFF, (req, res) => {
   if (!cur) return res.status(404).json({ error: 'Gasto no encontrado' });
   if (cur.voidedAt) return res.status(400).json({ error: 'Este gasto ya está anulado' });
   if (cur.source !== 'manual') return res.status(400).json({ error: 'Este gasto lo generó el módulo de nómina; anula la liquidación desde Personal' });
+  const blocked = creditNoteBlock(db, id, 'anularla');
+  if (blocked) return res.status(400).json({ error: blocked });
   const reason = String(req.body.reason || '').trim().slice(0, 200);
   if (reason.length < 3) return res.status(400).json({ error: 'Escribe el motivo de la anulación' });
   removeCashMovementIfOpen(db, cur.cashMovementId);
@@ -446,6 +478,8 @@ router.delete('/expenses/:id', ADMIN, (req, res) => {
   const cur = db.prepare(`${EXP_SELECT} WHERE e.id = ?`).get(id);
   if (!cur) return res.status(404).json({ error: 'Gasto no encontrado' });
   if (cur.source !== 'manual') return res.status(400).json({ error: 'Este gasto lo generó el módulo de nómina; anula la liquidación desde allí' });
+  const blocked = creditNoteBlock(db, id, 'eliminarla');
+  if (blocked) return res.status(400).json({ error: blocked });
   removeCashMovementIfOpen(db, cur.cashMovementId);
   for (const p of db.prepare('SELECT cash_movement_id AS cm FROM expense_payments WHERE expense_id = ? AND cash_movement_id IS NOT NULL').all(id)) if (p.cm !== cur.cashMovementId) removeCashMovementIfOpen(db, p.cm);
   db.prepare('DELETE FROM expense_payments WHERE expense_id = ?').run(id);
@@ -479,21 +513,22 @@ router.get('/summary', ADMIN, (req, res) => {
   const db = getDb();
   const range = periodRange(db, req.query);
   const sales = db.prepare("SELECT COALESCE(SUM(total), 0) AS s, COUNT(*) AS c FROM orders WHERE status != 'cancelled' AND date(created_at) BETWEEN ? AND ?").get(range.from, range.to);
-  const byKind = db.prepare(`
-    SELECT c.kind, COALESCE(SUM(e.amount), 0) AS total
-    FROM expenses e JOIN expense_categories c ON c.id = e.category_id
-    WHERE e.date BETWEEN ? AND ? AND e.voided_at IS NULL GROUP BY c.kind
-  `).all(range.from, range.to);
-  const k = Object.fromEntries(byKind.map(r => [r.kind, r.total]));
+  // Los gastos con detalle por cuenta se reparten por línea; las líneas de activo (muebles, equipos) no son gasto
+  const parts = ED.expenseParts(db, range.from, range.to);
+  const k = {};
+  for (const p of parts) k[p.kind] = (k[p.kind] || 0) + p.amount;
   const cogs = k.cogs || 0, opex = k.opex || 0, payroll = k.payroll || 0, other = k.other || 0;
   const totalExpenses = cogs + opex + payroll + other;
   const net = sales.s - totalExpenses;
-  const byCategory = db.prepare(`
-    SELECT c.id, c.name, c.emoji, c.kind, COALESCE(SUM(e.amount), 0) AS total, COUNT(e.id) AS count
-    FROM expense_categories c
-    LEFT JOIN expenses e ON e.category_id = c.id AND e.date BETWEEN ? AND ? AND e.voided_at IS NULL
-    GROUP BY c.id ORDER BY total DESC, c.sort_order
-  `).all(range.from, range.to);
+  const byCat = new Map(db.prepare("SELECT id, name, emoji, kind FROM expense_categories WHERE COALESCE(system_key, '') != ? ORDER BY sort_order, id").all(ED.LINES_KEY)
+    .map(c => [`c${c.id}`, { ...c, total: 0, count: 0 }]));
+  for (const p of parts) {
+    const key = p.account ? `a${p.account}` : `c${p.categoryId}`;
+    const cur = byCat.get(key) || { id: p.account ? `a${p.account}` : p.categoryId, name: p.name, emoji: p.emoji, kind: p.kind, total: 0, count: 0 };
+    cur.total += p.amount; cur.count++;
+    byCat.set(key, cur);
+  }
+  const byCategory = [...byCat.values()].sort((a, b) => b.total - a.total);
   const pending = db.prepare("SELECT COALESCE(SUM(amount), 0) AS t, COUNT(*) AS c FROM expenses WHERE status = 'pending' AND voided_at IS NULL").get();
   res.json({
     period: range,
@@ -521,14 +556,9 @@ router.get('/pnl', ADMIN, (req, res) => {
   }
   const start = `${keys[0]}-01`;
   const salesRows = db.prepare("SELECT strftime('%Y-%m', created_at) AS mth, COALESCE(SUM(total), 0) AS s, COUNT(*) AS c FROM orders WHERE status != 'cancelled' AND created_at >= ? GROUP BY mth").all(start);
-  const expRows = db.prepare(`
-    SELECT substr(e.date, 1, 7) AS mth, c.kind, COALESCE(SUM(e.amount), 0) AS t
-    FROM expenses e JOIN expense_categories c ON c.id = e.category_id
-    WHERE e.date >= ? AND e.voided_at IS NULL GROUP BY mth, c.kind
-  `).all(start);
   const sales = Object.fromEntries(salesRows.map(r => [r.mth, r]));
   const exp = {};
-  for (const r of expRows) { exp[r.mth] = exp[r.mth] || {}; exp[r.mth][r.kind] = r.t; }
+  for (const p of ED.expenseParts(db, start)) { const mth = p.date.slice(0, 7); exp[mth] = exp[mth] || {}; exp[mth][p.kind] = (exp[mth][p.kind] || 0) + p.amount; }
   const out = keys.map(key => {
     const [yy, mm] = key.split('-').map(Number);
     const s = sales[key]?.s || 0;
