@@ -31,7 +31,7 @@ type Period = 'today' | 'week' | 'month' | 'last_month' | 'year' | 'custom';
 
 interface ExpenseCategory { id: number; name: string; emoji: string; kind: Kind; plGroup?: PlGroup; isSystem: boolean; systemKey?: string }
 /** Línea del detalle por cuenta: cuenta del PUC, detalle, valor antes de IVA e IVA. */
-interface ExpenseLine { account: string; accountName?: string; description: string; amount: number; taxAmount: number }
+interface ExpenseLine { account: string; accountName?: string; description: string; amount: number; taxAmount: number; nature?: 'D' | 'C' }
 const isLinesCat = (c: ExpenseCategory) => c.systemKey === 'lines';
 interface Supplier {
   id: number; name: string; nit: string; phone: string; email: string; address: string; category: string; notes: string; active: boolean; totalPurchased: number; pendingAmount: number; purchases: number; lastPurchase: string | null;
@@ -124,13 +124,14 @@ const StatusPill = ({ e }: { e: Expense }) => {
 /* ------------------------------------------------------------------ */
 /* Modal de gasto                                                       */
 /* ------------------------------------------------------------------ */
-interface DraftLine { account: string; description: string; amount: string; taxAmount: string }
-const emptyDraft = (): DraftLine => ({ account: '', description: '', amount: '', taxAmount: '' });
+/** nature: D = débito (lo comprado), C = crédito (la contrapartida que escribe el contador: caja, bancos, proveedor, retención). */
+interface DraftLine { account: string; description: string; amount: string; taxAmount: string; nature: 'D' | 'C' }
+const emptyDraft = (nature: 'D' | 'C' = 'D'): DraftLine => ({ account: '', description: '', amount: '', taxAmount: '', nature });
 const draftUsed = (l: DraftLine) => Boolean(l.account || Number(l.amount) || Number(l.taxAmount) || l.description.trim());
 /** Líneas de la factura electrónica (XML) como punto de partida del detalle por cuenta: solo falta escoger la cuenta. */
 const draftsFromInvoice = (inv: SupplierInvoice): DraftLine[] => {
-  const ls: DraftLine[] = inv.lines.map(l => ({ account: '', description: `${l.description}${l.quantity && l.quantity !== 1 ? ` x${l.quantity}` : ''}`.slice(0, 160), amount: String(l.base || 0), taxAmount: l.tax ? String(l.tax) : '' }));
-  if (inv.otherTax > 0) ls.push({ account: '', description: 'Otros impuestos de la factura', amount: String(inv.otherTax), taxAmount: '' });
+  const ls: DraftLine[] = inv.lines.map(l => ({ account: '', description: `${l.description}${l.quantity && l.quantity !== 1 ? ` x${l.quantity}` : ''}`.slice(0, 160), amount: String(l.base || 0), taxAmount: l.tax ? String(l.tax) : '', nature: 'D' as const }));
+  if (inv.otherTax > 0) ls.push({ account: '', description: 'Otros impuestos de la factura', amount: String(inv.otherTax), taxAmount: '', nature: 'D' });
   return ls.length ? ls : [emptyDraft()];
 };
 
@@ -142,8 +143,11 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
   const pickable = categories.filter(c => !isLinesCat(c));
   // Detalle por cuenta (contador): varias líneas, cada una con su cuenta del PUC
   const [byAccount, setByAccount] = useState(Boolean(expense?.lines?.length));
-  const [lines, setLines] = useState<DraftLine[]>(expense?.lines?.length ? expense.lines.map(l => ({ account: l.account, description: l.description || '', amount: String(l.amount || ''), taxAmount: l.taxAmount ? String(l.taxAmount) : '' })) : [emptyDraft(), emptyDraft()]);
+  const [lines, setLines] = useState<DraftLine[]>(expense?.lines?.length ? expense.lines.map(l => ({ account: l.account, description: l.description || '', amount: String(l.amount || ''), taxAmount: l.taxAmount ? String(l.taxAmount) : '', nature: l.nature === 'C' ? 'C' as const : 'D' as const })) : [emptyDraft(), emptyDraft()]);
   const accounts = useMovementAccounts(isAdmin);
+  // Cuentas del mapa contable: saber si un crédito va a proveedores (queda por pagar) o a retención
+  const [acctMap, setAcctMap] = useState<Record<string, string>>({});
+  useEffect(() => { if (isAdmin) api.getAcctConfig().then(c => setAcctMap(c.map || {})).catch(() => {}); }, [isAdmin]);
   const [form, setForm] = useState({
     date: expense?.date || getColombiaTodayStr(),
     categoryId: (expense && !expense.lines?.length && expense.categoryId) || pickable[0]?.id || 0,
@@ -182,19 +186,28 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
   const [error, setError] = useState('');
 
   const set = (patch: Partial<typeof form>) => setForm(f => ({ ...f, ...patch }));
-  const isCredit = form.paymentMethod === 'credit';
-  const status = isCredit ? 'pending' : form.status;
-  const canCash = form.paymentMethod === 'cash' && status === 'paid' && !expense;
   const supplier = supplierList.find(s => s.id === Number(form.supplierId));
-  const retentionPct = form.retentionPct !== '' ? Number(form.retentionPct) || 0 : (supplier?.retentionPct || 0);
   const used = lines.filter(draftUsed);
-  const lineBase = used.reduce((a, l) => a + Math.round(Number(l.amount) || 0), 0);
-  const lineTax = used.reduce((a, l) => a + Math.round(Number(l.taxAmount) || 0), 0);
+  const num = (v: string) => Math.round(Number(v) || 0);
+  const debitLines = used.filter(l => l.nature !== 'C');
+  const creditLines = used.filter(l => l.nature === 'C');
+  // Registro completo: alguna línea al crédito; el asiento queda tal cual y debe cuadrar (forma de pago y estado salen de las cuentas)
+  const fullEntry = byAccount && creditLines.length > 0;
+  const lineBase = debitLines.reduce((a, l) => a + num(l.amount), 0);
+  const lineTax = debitLines.reduce((a, l) => a + num(l.taxAmount), 0);
+  const lineCredits = creditLines.reduce((a, l) => a + num(l.amount), 0);
+  const entryDiff = lineBase + lineTax - lineCredits;
+  const creditsPayable = fullEntry && creditLines.some(l => l.account && (l.account === acctMap.supplierPayable || l.account === acctMap.expensePayable));
+  const isCredit = form.paymentMethod === 'credit';
+  const status = fullEntry ? (creditsPayable ? 'pending' : 'paid') : isCredit ? 'pending' : form.status;
+  const canCash = !fullEntry && form.paymentMethod === 'cash' && status === 'paid' && !expense;
+  const retentionPct = fullEntry ? 0 : form.retentionPct !== '' ? Number(form.retentionPct) || 0 : (supplier?.retentionPct || 0);
   const total = byAccount ? lineBase + lineTax : (Number(form.amount) || 0);
   const taxTotal = byAccount ? lineTax : (Number(form.taxAmount) || 0);
   const retention = Math.round((total - taxTotal) * retentionPct / 100);
   const toPay = Math.max(0, total - retention);
-  const linesOk = used.length > 0 && used.every(l => l.account && accounts.some(a => a.code === l.account) && Math.round(Number(l.amount) || 0) + Math.round(Number(l.taxAmount) || 0) > 0 && Number(l.amount) >= 0 && Number(l.taxAmount || 0) >= 0);
+  const linesOk = used.length > 0 && lineBase + lineTax > 0 && (!fullEntry || entryDiff === 0)
+    && used.every(l => l.account && accounts.some(a => a.code === l.account) && num(l.amount) + (l.nature === 'C' ? 0 : num(l.taxAmount)) > 0 && Number(l.amount) >= 0 && Number(l.taxAmount || 0) >= 0);
   const description = form.description.trim() || (byAccount ? [form.invoiceNumber ? `Factura ${form.invoiceNumber}` : 'Compra', supplier?.name ? `de ${supplier.name}` : ''].filter(Boolean).join(' ') : '');
   const canSave = description.length >= 2 && (byAccount ? linesOk : total > 0);
   const updLine = (i: number, patch: Partial<DraftLine>) => setLines(ls => ls.map((l, j) => (j === i ? { ...l, ...patch } : l)));
@@ -202,7 +215,7 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
     if (on === byAccount) return;
     if (on && !lines.some(draftUsed)) {
       if (invoice && invoice.lines.length) setLines(draftsFromInvoice(invoice));
-      else if (Number(form.amount) > 0) setLines([{ account: '', description: form.description, amount: String((Number(form.amount) || 0) - (Number(form.taxAmount) || 0)), taxAmount: form.taxAmount }, emptyDraft()]);
+      else if (Number(form.amount) > 0) setLines([{ account: '', description: form.description, amount: String((Number(form.amount) || 0) - (Number(form.taxAmount) || 0)), taxAmount: form.taxAmount, nature: 'D' }, emptyDraft()]);
     }
     if (!on && lineBase + lineTax > 0) set({ amount: String(lineBase + lineTax), taxAmount: lineTax ? String(lineTax) : '' });
     setByAccount(on);
@@ -233,7 +246,7 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
         date: form.date, categoryId: Number(form.categoryId), supplierId: supId,
         description, amount: total, taxAmount: taxTotal, paymentMethod: form.paymentMethod, status,
         // Detalle por cuenta; [] = el gasto vuelve a ser de un solo concepto con su categoría
-        ...(byAccount ? { lines: used.map(l => ({ account: l.account, description: l.description.trim(), amount: Math.round(Number(l.amount) || 0), taxAmount: Math.round(Number(l.taxAmount) || 0) })) } : expense?.lines?.length ? { lines: [] } : {}),
+        ...(byAccount ? { lines: used.map(l => ({ account: l.account, description: l.description.trim(), amount: num(l.amount), taxAmount: l.nature === 'C' ? 0 : num(l.taxAmount), nature: l.nature })) } : expense?.lines?.length ? { lines: [] } : {}),
         dueDate: status === 'pending' ? form.dueDate || null : null, invoiceNumber: form.invoiceNumber, notes: form.notes,
         fromCashRegister: canCash && form.fromCashRegister,
         retentionPct, invoiceDate: form.invoiceDate || null, supportDoc: form.supportDoc,
@@ -288,25 +301,60 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
         {byAccount && (
           <div className="sm:col-span-2 space-y-1.5" data-expense-lines>
             <p className="text-[11px] text-muted-foreground">Cada línea va a la cuenta que escojas: activos fijos (15…), inventarios (14…), gastos (51…, 52…, 53…) o costos (61…, 62…). Escribe el código o parte del nombre. Las líneas de activo no cuentan como gasto en el resumen.</p>
-            <div className="hidden sm:grid grid-cols-12 gap-1.5 text-[10px] font-semibold text-muted-foreground px-0.5">
-              <span className="col-span-4">Cuenta</span><span className="col-span-3">Detalle</span><span className="col-span-2 text-right">Valor antes de IVA</span><span className="col-span-2 text-right">IVA</span>
+            <p className="text-[11px] text-muted-foreground" data-entry-mode={fullEntry ? 'full' : 'auto'}>
+              {fullEntry
+                ? <><b className="text-brand-dark">Registro completo:</b> el asiento queda tal cual lo escribes y debe cuadrar. Lo que acredites a proveedores ({acctMap.supplierPayable || '220501'}) o a costos y gastos por pagar ({acctMap.expensePayable || '233595'}) queda por pagar; caja o bancos quedan pagados; la retención va en su propia línea (2365…).</>
+                : <>Todas las líneas al débito: el sistema pone la contrapartida (proveedor, retención, caja o banco según la forma de pago). Si quieres escribir tú la contrapartida, agrega una línea al <b>crédito</b>.</>}
+            </p>
+            <div className="hidden sm:grid grid-cols-12 gap-1.5 text-[10px] font-semibold text-muted-foreground px-0.5 pr-8">
+              <span className="col-span-4">Cuenta</span><span className="col-span-2">Detalle</span><span className="col-span-2 text-center">Naturaleza</span><span className="col-span-2 text-right">{fullEntry ? 'Valor' : 'Valor antes de IVA'}</span><span className="col-span-2 text-right">IVA</span>
             </div>
             {lines.map((l, i) => (
-              <div key={i} className="grid grid-cols-12 gap-1.5 items-center" data-expense-line={i}>
-                <AccountPicker value={l.account} onChange={code => updLine(i, { account: code })} accounts={accounts} className="col-span-12 sm:col-span-4" />
-                <input value={l.description} onChange={e => updLine(i, { description: e.target.value })} placeholder="Detalle (opcional)" className={cn(INPUT, 'col-span-12 sm:col-span-3 py-1.5 text-xs')} data-line-desc />
-                <input type="number" min={0} value={l.amount} onChange={e => updLine(i, { amount: e.target.value })} placeholder="0" className={cn(INPUT, 'col-span-5 sm:col-span-2 py-1.5 text-xs font-mono text-right')} data-line-amount />
-                <div className="col-span-5 sm:col-span-2 relative">
-                  <input type="number" min={0} value={l.taxAmount} onChange={e => updLine(i, { taxAmount: e.target.value })} placeholder="0" className={cn(INPUT, 'py-1.5 text-xs font-mono text-right pl-9')} data-line-tax />
-                  <button type="button" title="IVA del 19 % sobre el valor" onClick={() => updLine(i, { taxAmount: String(Math.round((Number(l.amount) || 0) * 0.19)) })} className="absolute left-1 top-1/2 -translate-y-1/2 px-1 rounded text-[9px] font-bold text-brand-primary bg-brand-button/10">19%</button>
+              <div key={i} className="flex items-center gap-1.5" data-expense-line={i}>
+                <div className="flex-1 min-w-0 grid grid-cols-12 gap-1.5 items-center">
+                  <AccountPicker value={l.account} onChange={code => updLine(i, { account: code })} accounts={accounts} className="col-span-12 sm:col-span-4" />
+                  <input value={l.description} onChange={e => updLine(i, { description: e.target.value })} placeholder="Detalle (opcional)" className={cn(INPUT, 'col-span-12 sm:col-span-2 py-1.5 text-xs')} data-line-desc />
+                  <div className="col-span-4 sm:col-span-2 flex rounded-lg border border-input overflow-hidden text-[10px] font-bold" data-line-nature={l.nature}>
+                    {(['D', 'C'] as const).map(n => (
+                      <button key={n} type="button" onClick={() => updLine(i, { nature: n, ...(n === 'C' ? { taxAmount: '' } : {}) })} data-nature={n}
+                        className={cn('flex-1 py-1.5 transition-colors', l.nature === n ? (n === 'D' ? 'bg-sky-600 text-white' : 'bg-amber-500 text-white') : 'bg-card text-muted-foreground hover:bg-muted/40')}>
+                        {n === 'D' ? 'Débito' : 'Crédito'}
+                      </button>
+                    ))}
+                  </div>
+                  <input type="number" min={0} value={l.amount} onChange={e => updLine(i, { amount: e.target.value })} placeholder="0" className={cn(INPUT, 'col-span-4 sm:col-span-2 py-1.5 text-xs font-mono text-right')} data-line-amount />
+                  <div className="col-span-4 sm:col-span-2 relative">
+                    {l.nature === 'C' ? (
+                      <p className="py-1.5 text-[10px] text-muted-foreground text-right pr-1">—</p>
+                    ) : (
+                      <>
+                        <input type="number" min={0} value={l.taxAmount} onChange={e => updLine(i, { taxAmount: e.target.value })} placeholder="0" className={cn(INPUT, 'py-1.5 text-xs font-mono text-right pl-9')} data-line-tax />
+                        <button type="button" title="IVA del 19 % sobre el valor" onClick={() => updLine(i, { taxAmount: String(Math.round((Number(l.amount) || 0) * 0.19)) })} className="absolute left-1 top-1/2 -translate-y-1/2 px-1 rounded text-[9px] font-bold text-brand-primary bg-brand-button/10">19%</button>
+                      </>
+                    )}
+                  </div>
                 </div>
-                <button type="button" onClick={() => setLines(ls => (ls.length > 1 ? ls.filter((_, j) => j !== i) : [emptyDraft()]))} title="Quitar línea" className="col-span-2 sm:col-span-1 p-1.5 rounded text-muted-foreground hover:text-red-600 justify-self-end"><Trash2 size={13} /></button>
+                <button type="button" onClick={() => setLines(ls => (ls.length > 1 ? ls.filter((_, j) => j !== i) : [emptyDraft()]))} title="Quitar línea" className="shrink-0 p-1.5 rounded text-muted-foreground hover:text-red-600"><Trash2 size={13} /></button>
               </div>
             ))}
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <button type="button" onClick={() => setLines(ls => [...ls, emptyDraft()])} className="text-xs text-brand-primary font-semibold flex items-center gap-1" data-add-line><Plus size={13} /> Agregar línea</button>
-              <p className="text-xs text-muted-foreground">Base {formatPrice(lineBase)} · IVA {formatPrice(lineTax)} · <b className="text-brand-dark">Total {formatPrice(total)}</b></p>
+              <div className="flex flex-wrap gap-3">
+                <button type="button" onClick={() => setLines(ls => [...ls, emptyDraft()])} className="text-xs text-brand-primary font-semibold flex items-center gap-1" data-add-line><Plus size={13} /> Agregar línea</button>
+                <button type="button" onClick={() => setLines(ls => [...ls, { ...emptyDraft('C'), amount: entryDiff > 0 ? String(entryDiff) : '' }])} className="text-xs text-amber-700 font-semibold flex items-center gap-1" data-add-credit-line><Plus size={13} /> Línea al crédito (contrapartida)</button>
+              </div>
+              {fullEntry ? (
+                <p className="text-xs text-muted-foreground" data-entry-balance>
+                  Débitos {formatPrice(lineBase + lineTax)} · Créditos {formatPrice(lineCredits)} · {entryDiff === 0
+                    ? <b className="text-emerald-700">Cuadrado</b>
+                    : <b className="text-red-600">Diferencia {formatPrice(Math.abs(entryDiff))} {entryDiff > 0 ? 'falta al crédito' : 'sobra al crédito'}</b>}
+                </p>
+              ) : (
+                <p className="text-xs text-muted-foreground">Base {formatPrice(lineBase)} · IVA {formatPrice(lineTax)} · <b className="text-brand-dark">Total {formatPrice(total)}</b></p>
+              )}
             </div>
+            {fullEntry && entryDiff === 0 && total > 0 && (
+              <p className="text-[11px] text-muted-foreground" data-entry-status>{creditsPayable ? 'Queda pendiente por pagar al proveedor lo acreditado a proveedores; se paga desde Por pagar.' : 'Queda pagada en este mismo registro (no se hace comprobante de egreso aparte).'}</p>
+            )}
             {invoice && invoice.total > 0 && invoice.total !== total && <p className="text-[11px] text-amber-700" data-lines-mismatch>El total de las líneas ({formatPrice(total)}) no coincide con el de la factura ({formatPrice(invoice.total)}).</p>}
             {used.some(l => !l.account) && <p className="text-[11px] text-amber-700">Falta escoger la cuenta en {used.filter(l => !l.account).length} línea(s).</p>}
           </div>
@@ -330,16 +378,18 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
             </div>
           )}
         </div>
-        <div className="sm:col-span-2">
-          <label className={LABEL}>Método de pago</label>
-          <div className="flex flex-wrap gap-2">
-            {Object.entries(PAYMENT_META).map(([k, m]) => {
-              const Icon = m.icon;
-              return <Chip key={k} active={form.paymentMethod === k} onClick={() => set({ paymentMethod: k, status: k === 'credit' ? 'pending' : form.status })}><span className="flex items-center gap-1"><Icon size={13} /> {m.label}</span></Chip>;
-            })}
+        {!fullEntry && (
+          <div className="sm:col-span-2">
+            <label className={LABEL}>Método de pago</label>
+            <div className="flex flex-wrap gap-2">
+              {Object.entries(PAYMENT_META).map(([k, m]) => {
+                const Icon = m.icon;
+                return <Chip key={k} active={form.paymentMethod === k} onClick={() => set({ paymentMethod: k, status: k === 'credit' ? 'pending' : form.status })}><span className="flex items-center gap-1"><Icon size={13} /> {m.label}</span></Chip>;
+              })}
+            </div>
           </div>
-        </div>
-        {!isCredit && (
+        )}
+        {!isCredit && !fullEntry && (
           <div>
             <label className={LABEL}>Estado</label>
             <div className="flex gap-2">
@@ -368,11 +418,13 @@ const ExpenseModal = ({ categories, suppliers, expense, isAdmin, onClose, onSave
             <input type="number" min={0} value={form.taxAmount} onChange={e => set({ taxAmount: e.target.value })} placeholder="0" className={cn(INPUT, 'font-mono')} />
           </div>
         )}
-        <div>
-          <label className={LABEL}>Retención en la fuente (% sobre la base)</label>
-          <input type="number" min={0} max={100} step={0.1} value={form.retentionPct} onChange={e => set({ retentionPct: e.target.value })} placeholder={supplier?.retentionPct ? `${supplier.retentionPct} (del proveedor)` : '0'} className={cn(INPUT, 'font-mono')} />
-          {retention > 0 && <p className="text-[10px] text-muted-foreground mt-1">Retención {formatPrice(retention)} · a pagar al proveedor {formatPrice(toPay)}</p>}
-        </div>
+        {!fullEntry && (
+          <div>
+            <label className={LABEL}>Retención en la fuente (% sobre la base)</label>
+            <input type="number" min={0} max={100} step={0.1} value={form.retentionPct} onChange={e => set({ retentionPct: e.target.value })} placeholder={supplier?.retentionPct ? `${supplier.retentionPct} (del proveedor)` : '0'} className={cn(INPUT, 'font-mono')} />
+            {retention > 0 && <p className="text-[10px] text-muted-foreground mt-1">Retención {formatPrice(retention)} · a pagar al proveedor {formatPrice(toPay)}</p>}
+          </div>
+        )}
         <label className="sm:col-span-2 flex items-start gap-2 p-3 rounded-lg border border-border text-xs cursor-pointer">
           <input type="checkbox" checked={form.supportDoc} onChange={e => set({ supportDoc: e.target.checked })} className="mt-0.5" />
           <span><span className="font-semibold text-brand-dark block">Documento soporte (proveedor no obligado a facturar)</span><span className="text-muted-foreground">Compras a personas naturales sin factura electrónica. Se numera como documento soporte (DSP, numeración interna de prueba) para sustentar el costo o gasto.</span></span>
@@ -609,12 +661,13 @@ async function printExpenseVoucher(e: Expense) {
     const d = await api.getExpensePayments(e.id);
     const x = d.expense, s = d.supplier, acc = d.account || {};
     const st = useStore.getState();
-    const PM: Record<string, string> = { cash: 'Efectivo', transfer: 'Transferencia', card: 'Tarjeta', credit: 'Crédito', credit_note: 'Nota crédito' };
+    const PM: Record<string, string> = { cash: 'Efectivo', transfer: 'Transferencia', card: 'Tarjeta', credit: 'Crédito', credit_note: 'Nota crédito', in_entry: 'En el mismo registro' };
     const dl = (d.lines || []) as ExpenseLine[];
+    const full = dl.some(l => l.nature === 'C');
     const base = x.amount - (x.taxAmount || 0);
     const rows = [
       ['Valor antes de IVA', base], ...(x.taxAmount ? [['IVA', x.taxAmount]] : []), ['Total de la factura / soporte', x.amount],
-      ...(x.retention ? [[`Retención en la fuente (${x.retentionPct || 0}%)`, -x.retention]] : []), ['Neto a pagar', x.amount - (x.retention || 0)],
+      ...(x.retention ? [[`Retención en la fuente${x.retentionPct ? ` (${x.retentionPct}%)` : ''}`, -x.retention]] : []), ['Neto a pagar', x.amount - (x.retention || 0)],
     ] as Array<[string, number]>;
     const pays = (d.payments || []) as any[];
     const html = `
@@ -629,7 +682,7 @@ async function printExpenseVoucher(e: Expense) {
         <div class="box"><div class="lbl">Soporte</div>${x.invoiceNumber ? 'Factura N.º ' + escHtml(x.invoiceNumber) : 'Sin factura'}${x.invoiceDate ? ' del ' + fmtDate(x.invoiceDate) : ''}${x.supportDocNumber ? '<br>Documento soporte ' + escHtml(x.supportDocNumber) : ''}</div>
         <div class="box"><div class="lbl">Estado</div>${x.status === 'paid' ? 'Pagado' : 'Pendiente por pagar'}${x.dueDate && x.status !== 'paid' ? ' · vence ' + fmtDate(x.dueDate) : ''}<br>Medio: ${PM[x.paymentMethod] || x.paymentMethod}${x.fromCashRegister ? ' · salió de la caja' : ''}</div>
       </div>
-      ${dl.length ? `<table><thead><tr><th>Cuenta</th><th>Detalle</th><th class="r">Valor antes de IVA</th><th class="r">IVA</th><th class="r">Total</th></tr></thead><tbody>${dl.map(l => `<tr><td>${escHtml(l.account)} ${escHtml(l.accountName || '')}</td><td>${escHtml(l.description || '')}</td><td class="r">${formatPrice(l.amount)}</td><td class="r">${l.taxAmount ? formatPrice(l.taxAmount) : ''}</td><td class="r">${formatPrice(l.amount + (l.taxAmount || 0))}</td></tr>`).join('')}</tbody></table>` : ''}
+      ${full ? `<table><thead><tr><th>Cuenta</th><th>Detalle</th><th class="r">Débito</th><th class="r">Crédito</th></tr></thead><tbody>${dl.map(l => `<tr><td>${escHtml(l.account)} ${escHtml(l.accountName || '')}</td><td>${escHtml(l.description || '')}${l.taxAmount ? ' · incluye IVA ' + formatPrice(l.taxAmount) : ''}</td><td class="r">${l.nature === 'C' ? '' : formatPrice(l.amount + (l.taxAmount || 0))}</td><td class="r">${l.nature === 'C' ? formatPrice(l.amount) : ''}</td></tr>`).join('')}</tbody></table>` : dl.length ? `<table><thead><tr><th>Cuenta</th><th>Detalle</th><th class="r">Valor antes de IVA</th><th class="r">IVA</th><th class="r">Total</th></tr></thead><tbody>${dl.map(l => `<tr><td>${escHtml(l.account)} ${escHtml(l.accountName || '')}</td><td>${escHtml(l.description || '')}</td><td class="r">${formatPrice(l.amount)}</td><td class="r">${l.taxAmount ? formatPrice(l.taxAmount) : ''}</td><td class="r">${formatPrice(l.amount + (l.taxAmount || 0))}</td></tr>`).join('')}</tbody></table>` : ''}
       <table><thead><tr><th>Detalle</th><th class="r">Valor</th></tr></thead><tbody>
         ${rows.map((r, i) => `<tr class="${i === rows.length - 1 ? 'tot' : ''}"><td>${escHtml(r[0])}</td><td class="r">${formatPrice(r[1])}</td></tr>`).join('')}
       </tbody></table>

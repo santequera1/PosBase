@@ -148,7 +148,7 @@ function postExpense(db, e, ctx) {
   if (e.source === 'payroll') return postPayroll(db, e, ctx, third, payable);
   if (e.source === 'prima') return postPrima(db, e, ctx, third);
   const taxAmt = e.tax_amount || 0;
-  const detail = db.prepare('SELECT account_code AS code, description, amount, tax_amount AS tax FROM expense_lines WHERE expense_id = ? ORDER BY sort, id').all(e.id);
+  const detail = db.prepare("SELECT account_code AS code, description, amount, tax_amount AS tax, COALESCE(nature, 'D') AS nature FROM expense_lines WHERE expense_id = ? ORDER BY sort, id").all(e.id);
   if (detail.length) return postExpenseLines(db, e, ctx, { third, docRef, payable, retention, detail });
   let expenseAccount = ensureAccount(db, cat && cat.account_code, '519595');
   if (opts.inventoryMethod === 'perpetual' && cat && cat.pl_group === 'cost') expenseAccount = map.inventory;
@@ -165,18 +165,22 @@ function postExpense(db, e, ctx) {
 }
 
 /** Compra o gasto con detalle por cuenta: cada línea va a su cuenta (activo, inventario, gasto o costo); el IVA va a descontable
- * si la empresa es responsable de IVA, y si no, se suma al valor de la línea. La retención y el saldo por pagar son del documento. */
+ * si la empresa es responsable de IVA, y si no, se suma al valor de la línea. La retención y el saldo por pagar son del documento.
+ * Registro completo (alguna línea al crédito): el asiento son exactamente las líneas, sin contrapartida automática. */
 function postExpenseLines(db, e, ctx, { third, docRef, payable, retention, detail }) {
   const { map, opts } = ctx;
   const lines = [];
   let iva = 0;
+  const full = detail.some(l => l.nature === 'C');
   for (const l of detail) {
+    if (l.nature === 'C') { lines.push({ account: ensureAccount(db, l.code, '519595'), credit: l.amount, third, description: l.description || e.description, docRef }); continue; }
     const account = ensureAccount(db, l.code, '519595');
     const tax = l.tax || 0;
     if (opts.ivaResponsible && tax > 0) { iva += tax; lines.push({ account, debit: l.amount, third, description: l.description || e.description, docRef }); }
     else lines.push({ account, debit: l.amount + tax, third, description: l.description || e.description, docRef });
   }
   if (iva > 0) lines.push({ account: map.purchaseIVA, debit: iva, third, description: 'IVA descontable', docRef });
+  if (full) return postEntry(db, { date: e.date, source: 'expense', sourceId: e.id, description: `${e.invoice_number ? 'Factura ' + e.invoice_number : 'Compra'}: ${e.description}`, lines, hash: expenseHash(e) });
   if (retention > 0) lines.push({ account: map.retentionPayable, credit: retention, third, description: 'Retención en la fuente practicada', docRef });
   lines.push({ account: payable, credit: e.amount - retention, third, description: e.supplier_id ? 'Por pagar al proveedor' : 'Gasto por pagar', docRef });
   return postEntry(db, { date: e.date, source: 'expense', sourceId: e.id, description: `${e.invoice_number ? 'Factura ' + e.invoice_number : 'Compra'}: ${e.description}`, lines, hash: expenseHash(e) });
@@ -236,7 +240,12 @@ function postExpensePayment(db, p, ctx) {
     ? (thirdEmployee(db, (db.prepare('SELECT employee_id FROM payroll_settlements WHERE id = ?').get(e.reference_id) || {}).employee_id) || thirdSupplier(db, e.supplier_id))
     : e.source === 'prima' ? (thirdEmployee(db, primaEmployee(db, e)) || { type: 'supplier', id: null, doc: '', name: 'Sin proveedor' })
     : (thirdSupplier(db, e.supplier_id) || { type: 'supplier', id: null, doc: '', name: 'Sin proveedor' });
-  const payable = e.source === 'payroll' || e.source === 'prima' ? ctx.map.payrollPayable : (e.supplier_id ? ctx.map.supplierPayable : ctx.map.expensePayable);
+  let payable = e.source === 'payroll' || e.source === 'prima' ? ctx.map.payrollPayable : (e.supplier_id ? ctx.map.supplierPayable : ctx.map.expensePayable);
+  // Registro completo: el pago debita la cuenta por pagar que el contador acreditó en la compra
+  if (e.source !== 'payroll' && e.source !== 'prima') {
+    const credited = db.prepare("SELECT DISTINCT account_code AS code FROM expense_lines WHERE expense_id = ? AND nature = 'C' AND account_code IN (?, ?)").all(e.id, ctx.map.supplierPayable, ctx.map.expensePayable);
+    if (credited.length === 1) payable = credited[0].code;
+  }
   const docRef = e.invoice_number ? `Fact. ${e.invoice_number}` : `Gasto #${e.id}`;
   return postEntry(db, { date: p.date, source: 'payment_out', sourceId: p.id, description: `Pago: ${e.description}${third && third.name ? ' · ' + third.name : ''}`, lines: [
     { account: payable, debit: p.amount, third, description: 'Pago a cuenta por pagar', docRef },
@@ -329,8 +338,8 @@ function syncLedger(db) {
     for (const e of db.prepare("SELECT e.* FROM expenses e LEFT JOIN journal_entries j ON j.source IN ('expense', 'payroll') AND j.source_id = e.id AND j.status = 'posted' WHERE j.id IS NULL AND e.voided_at IS NULL ORDER BY e.id").all()) safe(`gasto #${e.id}`, () => postExpense(db, e, ctx));
     for (const j of db.prepare("SELECT j.id FROM journal_entries j JOIN expenses e ON e.id = j.source_id WHERE j.source IN ('expense', 'payroll') AND j.status = 'posted' AND e.voided_at IS NOT NULL").all()) voidEntry(db, j.id, 'Gasto anulado');
     for (const j of db.prepare("SELECT j.id FROM journal_entries j LEFT JOIN expenses e ON e.id = j.source_id WHERE j.source IN ('expense', 'payroll') AND j.status = 'posted' AND e.id IS NULL").all()) voidEntry(db, j.id, 'Gasto eliminado');
-    // Las notas crédito aplicadas a una factura ya tienen su propio asiento (la nota): no generan comprobante de egreso
-    for (const p of db.prepare("SELECT p.* FROM expense_payments p LEFT JOIN journal_entries j ON j.source = 'payment_out' AND j.source_id = p.id AND j.status = 'posted' WHERE j.id IS NULL AND p.method != 'credit_note' ORDER BY p.id").all()) safe(`pago gasto #${p.id}`, () => postExpensePayment(db, p, ctx));
+    // Las notas crédito aplicadas a una factura y lo pagado dentro de un registro completo ya están en su asiento: no generan egreso
+    for (const p of db.prepare("SELECT p.* FROM expense_payments p LEFT JOIN journal_entries j ON j.source = 'payment_out' AND j.source_id = p.id AND j.status = 'posted' WHERE j.id IS NULL AND p.method NOT IN ('credit_note', 'in_entry') ORDER BY p.id").all()) safe(`pago gasto #${p.id}`, () => postExpensePayment(db, p, ctx));
     for (const j of db.prepare("SELECT j.id FROM journal_entries j LEFT JOIN expense_payments p ON p.id = j.source_id WHERE j.source = 'payment_out' AND j.status = 'posted' AND p.id IS NULL").all()) voidEntry(db, j.id, 'Pago eliminado');
     // Anticipos a empleados
     for (const a of db.prepare("SELECT a.* FROM advances a LEFT JOIN journal_entries j ON j.source = 'advance' AND j.source_id = a.id AND j.status = 'posted' WHERE j.id IS NULL ORDER BY a.id").all()) safe(`anticipo #${a.id}`, () => postAdvance(db, a, ctx));

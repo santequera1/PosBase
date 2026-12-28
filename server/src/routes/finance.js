@@ -4,6 +4,7 @@ const { requireRole, requirePerm } = require('../auth');
 const { registerCashWithdrawal, removeCashMovementIfOpen, today, now, isDate } = require('../cashHelpers');
 const L = require('../ledger');
 const ED = require('../expenseDocs');
+const { readAcctMap } = require('../accountingSchema');
 
 const router = Router();
 router.use(requirePerm('finance'));
@@ -312,7 +313,15 @@ function linesPayload(db, req, cur = null) {
   if (req.user?.role !== 'admin') return { error: 'Solo el administrador puede registrar el detalle por cuenta' };
   const p = ED.prepareLines(db, raw, req.body.description !== undefined ? req.body.description : (cur ? cur.description : ''));
   if (p.error) return { error: p.error };
-  return { body: { ...req.body, amount: p.amount, taxAmount: p.taxAmount, categoryId: linesCat }, lines: p.lines, sig: p.sig };
+  if (!p.full) return { body: { ...req.body, amount: p.amount, taxAmount: p.taxAmount, categoryId: linesCat }, lines: p.lines, sig: p.sig };
+  // Registro completo: la forma de pago, el estado y la retención salen de las cuentas acreditadas
+  const supplierId = req.body.supplierId !== undefined ? (req.body.supplierId ? Number(req.body.supplierId) : null) : (cur ? cur.supplierId : null);
+  const split = ED.fullEntrySplit(p.lines, readAcctMap(db), supplierId);
+  if (split.error) return { error: split.error };
+  return {
+    body: { ...req.body, amount: p.amount, taxAmount: p.taxAmount, categoryId: linesCat, retention: split.retention, retentionPct: 0, paymentMethod: split.method, status: split.status, fromCashRegister: false },
+    lines: p.lines, sig: p.sig, full: true, split,
+  };
 }
 const expenseOut = (db, id) => ED.attachLines(db, [mapExpense(db.prepare(`${EXP_SELECT} WHERE e.id = ?`).get(id))])[0];
 function creditNoteBlock(db, id, action) {
@@ -326,7 +335,7 @@ router.post('/expenses', STAFF, (req, res) => {
   if (lp.error) return res.status(400).json({ error: lp.error });
   const v = validateExpense(db, lp.body);
   if (v.error) return res.status(400).json({ error: v.error });
-  const fromCash = Boolean(req.body.fromCashRegister) && v.paymentMethod === 'cash' && v.status === 'paid';
+  const fromCash = !lp.full && Boolean(req.body.fromCashRegister) && v.paymentMethod === 'cash' && v.status === 'paid';
   let cashMovementId = null;
   if (fromCash) {
     const r = registerCashWithdrawal(db, v.amount, `Gasto: ${v.description}`, req.user?.name);
@@ -343,7 +352,8 @@ router.post('/expenses', STAFF, (req, res) => {
   const id = Number(info.lastInsertRowid);
   db.prepare('UPDATE expenses SET branch_id = ?, doc_id = ? WHERE id = ?').run(require('../branches').currentBranch(), v.docId, id);
   if (lp.lines && lp.lines.length) ED.saveLines(db, id, lp.lines, lp.sig);
-  if (v.status === 'paid') recordExpensePayment(db, { id }, { date: v.date, amount: payable, method: v.paymentMethod, notes: 'Pago registrado con el gasto', cashMovementId, createdBy: req.user?.name });
+  if (lp.full) ED.setEntryPayment(db, id, v.date, lp.split.immediate, req.user?.name, now(db));
+  else if (v.status === 'paid') recordExpensePayment(db, { id }, { date: v.date, amount: payable, method: v.paymentMethod, notes: 'Pago registrado con el gasto', cashMovementId, createdBy: req.user?.name });
   if (v.supportDoc) issueSupportDoc(db, id);
   res.status(201).json(expenseOut(db, id));
 });
@@ -361,6 +371,11 @@ router.put('/expenses/:id', ADMIN, (req, res) => {
   if (lp.error) return res.status(400).json({ error: lp.error });
   const v = validateExpense(db, lp.body, cur);
   if (v.error) return res.status(400).json({ error: v.error });
+  if (lp.full) {
+    if (cur.cashMovementId) return res.status(400).json({ error: 'Este gasto salió de la caja: para volverlo un registro completo, anúlalo y regístralo de nuevo' });
+    const abonos = db.prepare("SELECT COALESCE(SUM(amount), 0) AS s FROM expense_payments WHERE expense_id = ? AND method NOT IN ('in_entry', 'credit_note') AND notes != 'Pago registrado con el gasto'").get(id).s;
+    if (abonos > lp.split.payable) return res.status(400).json({ error: `Esta compra ya tiene abonos por $${abonos.toLocaleString('es-CO')}: deja al menos ese valor por pagar al proveedor, o elimina los abonos en Por pagar` });
+  }
   const paidAt = v.status === 'paid' ? (cur.paidAt || now(db)) : null;
   db.prepare(`
     UPDATE expenses SET date = ?, category_id = ?, supplier_id = ?, description = ?, amount = ?, tax_amount = ?, payment_method = ?, status = ?, due_date = ?, paid_at = ?, invoice_number = ?, notes = ?,
@@ -368,6 +383,14 @@ router.put('/expenses/:id', ADMIN, (req, res) => {
     WHERE id = ?
   `).run(v.date, v.categoryId, v.supplierId, v.description, v.amount, v.taxAmount, v.paymentMethod, v.status, v.dueDate, paidAt, v.invoiceNumber, v.notes, v.retention, v.retentionPct, v.invoiceDate, v.supportDoc, v.docId, id);
   if (lp.lines) ED.saveLines(db, id, lp.lines, lp.sig);
+  if (lp.full) {
+    // Lo pagado va dentro del mismo asiento: se quita el pago automático (que haría un egreso) y queda el pago del registro
+    db.prepare("DELETE FROM expense_payments WHERE expense_id = ? AND notes = 'Pago registrado con el gasto' AND method != 'in_entry'").run(id);
+    ED.setEntryPayment(db, id, v.date, lp.split.immediate, req.user?.name, now(db));
+    if (v.supportDoc && !cur.supportDocNumber) issueSupportDoc(db, id);
+    return res.json(expenseOut(db, id));
+  }
+  db.prepare("DELETE FROM expense_payments WHERE expense_id = ? AND method = 'in_entry'").run(id);
   const payable = v.amount - v.retention;
   if (cur.cashMovementId && payable !== cur.amount - cur.retention) {
     db.prepare('UPDATE cash_movements SET amount = ?, reason = ? WHERE id = ?').run(payable, `Gasto: ${v.description}`, cur.cashMovementId);
@@ -427,6 +450,7 @@ router.delete('/expenses/:id/payments/:pid', ADMIN, (req, res) => {
   const p = db.prepare(`${EXP_PAY_SELECT} WHERE id = ? AND expense_id = ?`).get(Number(req.params.pid), Number(req.params.id));
   if (!p) return res.status(404).json({ error: 'Abono no encontrado' });
   if (p.method === 'credit_note') return res.status(400).json({ error: 'Este abono es una nota crédito: anúlala en Finanzas → Libro diario' });
+  if (p.method === 'in_entry') return res.status(400).json({ error: 'Este pago es parte del registro contable de la compra: edita la compra' });
   removeCashMovementIfOpen(db, p.cashMovementId);
   db.prepare('DELETE FROM expense_payments WHERE id = ?').run(p.id);
   refreshExpenseBalance(db, p.expenseId);
