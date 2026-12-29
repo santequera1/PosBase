@@ -12,10 +12,10 @@ propios pueden llegar mal escritos (p. ej. "Wonka's" como "OneCast"/"Wumpa"; "st
 |---|---|---|---|---|---|
 | Wonka's Burger (producción real desde 8-oct-2026) | pos.wailus.co | /home/ubuntu/apps/posbase | posbase-api | 3065 | Factus producción, impresión en red (agente en PC de caja) — ver `docs/clientes/wonkas.md` |
 | Demo para prospectos | demo.stiven.app | /home/ubuntu/apps/pos-demo | pos-demo | 3101 | cada noche vuelve a la foto y regenera seis meses de datos con fechas de hoy |
-| Fritop (nueva, en revisión) | fritop.stiven.app | /home/ubuntu/apps/pos-fritop | pos-fritop | 3102 | migrada el 22-oct-2026 desde la versión vieja; ver `docs/clientes/fritop/fritop.md` (identidad visual y menú en esa carpeta) |
+| Fritop (en uso) | fritop.stiven.app | /home/ubuntu/apps/pos-fritop | pos-fritop | 3102 | migrada el 22-oct-2026 desde la versión vieja; ver `docs/clientes/fritop/fritop.md` (identidad visual y menú en esa carpeta) |
 | Moodi Shake (heladería, prospecto) | moodi.stiven.app | /home/ubuntu/apps/pos-moodi | pos-moodi | 3103 | tipo heladería, estilo "Heladería pastel" y su logo; ver `docs/clientes/moodi/moodi.md` |
 | Pokotoon (hamburguesas y perros, C.C. Gran Manzana) | pokotoon.stiven.app | /home/ubuntu/apps/pos-pokotoon | pos-pokotoon | 3104 | creada el 25-oct-2026, comidas rápidas; ver `docs/clientes/pokoton/pokotoon.md` |
-| Fritop (versión vieja, en uso) | fritop.wailus.co | /home/ubuntu/apps/fritop | fritop | — | otro repo (fritopApp); se apaga al pasar a la nueva |
+| Fritop (versión vieja, eliminada) | fritop.wailus.co | — | — | — | otro repo (fritopApp); sin uso desde el 23-oct, eliminada el 29-dic-2026: la dirección redirige a fritop.stiven.app; copia en `/home/ubuntu/backups/fritop-viejo/` |
 
 Dominios nuevos: `*.stiven.app` (comodín apuntando al VPS). Estilos predeterminados (Configuración → Marca): "Restaurante" (negro/amarillo, Inter — el de Wonka's), "Natural" y "Heladería pastel" (Fredoka + Inter); el asistente aplica uno según el tipo de negocio. Los antiguos quedan en `*.wailus.co`.
 Registro de instalaciones en el VPS: `/home/ubuntu/apps/pos-instancias.tsv` (slug, carpeta, puerto, dominio, pm2).
