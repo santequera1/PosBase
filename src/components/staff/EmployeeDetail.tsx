@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Plus, Phone, Mail, IdCard, Landmark, CalendarDays, Link2, Pencil, Trash2, UtensilsCrossed } from 'lucide-react';
+import { Plus, Phone, Mail, IdCard, Landmark, CalendarDays, Link2, Pencil, Trash2, UtensilsCrossed, ArrowRightLeft } from 'lucide-react';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
 import { useStore } from '@/store/useStore';
 import { formatPrice, getColombiaTodayStr } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { Modal, Chip, KpiCard, fmtDate } from '@/components/common/Primitives';
+import { Modal, Chip, KpiCard, fmtDate, INPUT, LABEL } from '@/components/common/Primitives';
+import { NiceSelect } from '@/components/ui/nice-select';
+import { allStaff } from '@/lib/restaurant';
 import { LoanModal } from '@/components/staff/StaffExtras';
 
 /** Período de pago en curso: quincena (1–15 / 16–30; el 31 pasa a la siguiente) o mes completo. */
@@ -42,6 +44,8 @@ export const EmployeeDetail = ({ employee, onClose, onEdit }: { employee: any; o
   const [attendance, setAttendance] = useState<any[]>([]);
   const [settlements, setSettlements] = useState<any[]>([]);
   const [newLoan, setNewLoan] = useState(false);
+  // Consumo que se va a pasar a otro trabajador (se cargó a quien no era)
+  const [moving, setMoving] = useState<any>(null);
   const [error, setError] = useState('');
 
   const loadLoans = () => api.getLoans({ employeeId: employee.id }).then(d => setLoans(d.loans)).catch(e => setError(e.message));
@@ -158,12 +162,15 @@ export const EmployeeDetail = ({ employee, onClose, onEdit }: { employee: any; o
                   </div>
                   {r.paidTotal > 0 && r.paymentsCount > (r.paymentsBefore || 0)
                     ? <span className="text-[10px] text-muted-foreground mt-2" title="Ya tiene cuotas descontadas en una liquidación">—</span>
-                    : <button onClick={() => removeRow(r)} className="p-1.5 rounded-lg text-red-600 hover:bg-red-50 mt-1" title={consumo ? 'Quitar este consumo (anula la venta)' : 'Eliminar este préstamo'} data-remove-loan={r.id}><Trash2 size={13} /></button>}
+                    : <div className="flex flex-col items-center mt-1">
+                        {consumo && r.status === 'active' && <button onClick={() => setMoving(r)} className="p-1.5 rounded-lg text-brand-primary hover:bg-brand-card" title="Pasar este consumo a otro trabajador (sin anular la venta)" data-move-consumo={r.id}><ArrowRightLeft size={13} /></button>}
+                        <button onClick={() => removeRow(r)} className="p-1.5 rounded-lg text-red-600 hover:bg-red-50" title={consumo ? 'Quitar este consumo (anula la venta)' : 'Eliminar este préstamo'} data-remove-loan={r.id}><Trash2 size={13} /></button>
+                      </div>}
                 </li>
               );
             })}</ul>
           )}
-          <p className="px-3 py-2 text-[11px] text-muted-foreground">Las cuotas se descuentan solas en cada liquidación. Los consumos salen de ventas cobradas con <b>Nómina</b>. Si uno se cargó por error, quítalo con el ícono de la papelera (anula esa venta). Lo que ya se descontó en una liquidación no se puede quitar.</p>
+          <p className="px-3 py-2 text-[11px] text-muted-foreground">Las cuotas se descuentan solas en cada liquidación. Los consumos salen de ventas cobradas con <b>Nómina</b>. Si uno se cargó a otro trabajador, pásalo con el ícono de las flechas (la venta no se anula); si no debía cargarse, quítalo con la papelera (anula esa venta). Lo que ya se descontó en una liquidación no se puede quitar.</p>
         </Section>
 
         <div className="grid sm:grid-cols-2 gap-3">
@@ -190,6 +197,35 @@ export const EmployeeDetail = ({ employee, onClose, onEdit }: { employee: any; o
         </div>
       </div>
       {newLoan && <LoanModal employees={[employee]} hasShift={!!currentShift} onClose={() => setNewLoan(false)} onSaved={() => { setNewLoan(false); loadLoans(); loadPreview(); }} />}
+      {moving && <MoveConsumoModal row={moving} from={employee} onClose={() => setMoving(null)} onSaved={() => { setMoving(null); loadLoans(); loadPreview(); }} />}
+    </Modal>
+  );
+};
+
+/** Pasar un consumo por nómina a otro trabajador: la venta sigue igual, solo cambia a quién se le descuenta. */
+const MoveConsumoModal = ({ row, from, onClose, onSaved }: { row: any; from: any; onClose: () => void; onSaved: () => void }) => {
+  const restaurant = useStore(s => s.restaurant);
+  const staff = allStaff(restaurant).filter(s => s.id !== from.id);
+  const [to, setTo] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const target = staff.find(s => s.id === to);
+  const save = async () => {
+    setBusy(true);
+    try { await api.changeConsumoEmployee(row.id, to); toast.success(`Consumo pasado a ${target?.name || 'otro trabajador'}`); onSaved(); }
+    catch (e: any) { toast.error(e.message); }
+    setBusy(false);
+  };
+  return (
+    <Modal title={`Pasar consumo${row.orderId ? ` · venta #${row.orderId}` : ''}`} onClose={onClose}>
+      <div className="space-y-3" data-move-consumo-modal>
+        <p className="text-xs text-muted-foreground">Consumo de <b>{formatPrice(row.amount)}</b> del {fmtDate(row.date)}, hoy a nombre de <b>{from.name}</b>. La venta no se anula: solo cambia a quién se le descuenta en la quincena (y el descuento de trabajador, si era para la misma persona).</p>
+        <div><label className={LABEL}>¿A qué trabajador le corresponde?</label>
+          <NiceSelect autoFocus value={String(to)} onChange={e => setTo(Number(e.target.value))} className={INPUT} data-move-consumo-employee>
+            <option value="0">Elige el trabajador...</option>
+            {staff.map(s => <option key={s.id} value={String(s.id)}>{s.name}{s.position ? ` · ${s.position}` : ''}</option>)}
+          </NiceSelect></div>
+        <button onClick={save} disabled={busy || !to} className="w-full py-2.5 rounded-xl gradient-primary text-primary-foreground text-sm font-bold disabled:opacity-40" data-move-consumo-save>{target ? `Pasar a ${target.name}` : 'Pasar consumo'}</button>
+      </div>
     </Modal>
   );
 };

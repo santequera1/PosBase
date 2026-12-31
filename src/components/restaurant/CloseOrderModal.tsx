@@ -53,8 +53,9 @@ export const CloseOrderModal = ({ order, onClose, onClosed, onPrebill }: { order
   // Descuento de nómina: empleado (por defecto el del descuento de trabajador, si lo hay); el consumo se descuenta completo en su próxima quincena
   const staffAll = restaurant?.staff.all || [];
   const [payEmp, setPayEmp] = useState<number>(order.discountEmployeeId || 0);
-  // El trabajador al que se le hizo el descuento es, por defecto, a quien se le carga a la nómina
-  useEffect(() => { if (cat?.employeeId && !payEmp) setPayEmp(cat.employeeId); }, [cat?.employeeId]); // eslint-disable-line react-hooks/exhaustive-deps
+  // El trabajador al que se le hizo el descuento es a quien se le carga a la nómina: si se cambia el descuento a otro
+  // trabajador, la nómina lo sigue (antes se quedaba con el primero y el consumo terminaba a nombre de quien no era)
+  useEffect(() => { if (cat?.employeeId) setPayEmp(cat.employeeId); }, [cat?.employeeId]);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [done, setDone] = useState<Order | null>(null);
@@ -232,7 +233,7 @@ export const CloseOrderModal = ({ order, onClose, onClosed, onPrebill }: { order
           {error && <p className="text-xs text-red-600">{error}</p>}
           <button type="button" onClick={async () => { try { await printPreBill(order, suggestedTipPct(order)); onPrebill?.(); } catch (e: any) { setError(e.message); } }} className="w-full py-2 rounded-xl border border-border bg-white text-xs font-semibold text-brand-dark flex items-center justify-center gap-1.5" data-close-prebill><Printer size={14} /> Imprimir precuenta de esta cuenta</button>
           <button onClick={submit} disabled={saving || !splitOk || (disc > 0 && !cat && !discountReason.trim()) || (method === 'cash' && received > 0 && received < due) || (method === 'transfer' && !covered && transferred > 0 && transferred < due) || (method === 'payroll' && !payEmp)} className="w-full py-3 rounded-xl gradient-primary text-primary-foreground text-sm font-bold disabled:opacity-40">
-            {saving ? 'Registrando...' : covered ? 'Cerrar cuenta (pagada con el abono)' : `Cobrar ${formatPrice(charged)}`}
+            {saving ? 'Registrando...' : covered ? 'Cerrar cuenta (pagada con el abono)' : method === 'payroll' && payEmp ? `Cargar ${formatPrice(charged)} a ${staffAll.find(e => e.id === payEmp)?.name || 'la nómina'}` : `Cobrar ${formatPrice(charged)}`}
           </button>
         </div>
       </div>

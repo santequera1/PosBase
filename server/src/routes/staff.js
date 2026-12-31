@@ -765,6 +765,44 @@ router.delete('/loans/:id', ADMIN, (req, res) => {
   res.json({ success: true });
 });
 
+/**
+ * Consumo cargado al trabajador equivocado: se pasa a otro sin anular la venta, si aún no se ha descontado en una
+ * liquidación. Cambia también el trabajador de la venta, el del descuento de trabajador (si era el mismo) y el tercero
+ * del asiento contable.
+ */
+router.post('/loans/:id/employee', ADMIN, (req, res) => {
+  const db = getDb();
+  PX.ensureConsumoCols(db);
+  const cur = db.prepare('SELECT * FROM employee_loans WHERE id = ?').get(Number(req.params.id));
+  if (!cur) return res.status(404).json({ error: 'Consumo no encontrado' });
+  if (cur.kind !== 'consumo') return res.status(400).json({ error: 'Solo los consumos por nómina se pueden pasar a otro trabajador' });
+  if ((cur.paid_total || 0) > 0 || db.prepare('SELECT COUNT(*) AS c FROM loan_payments WHERE loan_id = ?').get(cur.id).c > 0)
+    return res.status(400).json({ error: 'Este consumo ya se descontó en una liquidación de nómina: ya no se puede pasar a otro trabajador' });
+  const emp = db.prepare('SELECT id, name FROM employees WHERE id = ? AND active = 1').get(Number(req.body.employeeId));
+  if (!emp) return res.status(400).json({ error: 'Elige el trabajador al que se le carga el consumo' });
+  const prev = db.prepare('SELECT id, name FROM employees WHERE id = ?').get(cur.employee_id) || { id: cur.employee_id, name: '' };
+  if (emp.id === prev.id) return res.status(400).json({ error: `El consumo ya está a nombre de ${emp.name}` });
+  const order = cur.order_id ? db.prepare('SELECT * FROM orders WHERE id = ?').get(cur.order_id) : null;
+  if (order && order.status === 'cancelled') return res.status(400).json({ error: `La venta #${order.id} está anulada` });
+  db.transaction(() => {
+    db.prepare('UPDATE employee_loans SET employee_id = ? WHERE id = ?').run(emp.id, cur.id);
+    if (!order) return;
+    db.prepare('UPDATE orders SET payroll_employee_id = ? WHERE id = ?').run(emp.id, order.id);
+    // El descuento de trabajador iba a la misma persona: se corrige también (el valor no depende de quién sea)
+    if (order.discount_employee_id === prev.id) {
+      const reason = order.discount_reason && prev.name && String(order.discount_reason).endsWith(`: ${prev.name}`)
+        ? `${String(order.discount_reason).slice(0, -prev.name.length)}${emp.name}` : order.discount_reason;
+      db.prepare('UPDATE orders SET discount_employee_id = ?, discount_employee_name = ?, discount_reason = ? WHERE id = ?').run(emp.id, emp.name, reason, order.id);
+    }
+    // El asiento de la venta lleva al trabajador como tercero: se anula y se vuelve a generar con el nuevo
+    const entry = L.postedEntry(db, 'sale', order.id);
+    if (entry) L.voidEntry(db, entry.id, `Consumo pasado de ${prev.name} a ${emp.name}`);
+  })();
+  try { L.syncLedger(db); } catch (e) { console.warn('Contabilidad:', e.message); }
+  console.log(`[consumo] #${cur.id} venta #${cur.order_id || '-'}: de ${prev.name} a ${emp.name} por ${req.user?.name || '?'}`);
+  res.json(mapLoan(db.prepare(`${LOAN_SELECT} WHERE l.id = ?`).get(cur.id)));
+});
+
 router.get('/novelties/types', STAFF, (req, res) => res.json(Object.entries(PX.NOVELTY_TYPES).map(([id, t]) => ({ id, ...t }))));
 
 router.get('/novelties', ADMIN, (req, res) => {

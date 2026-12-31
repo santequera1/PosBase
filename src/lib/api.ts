@@ -363,6 +363,7 @@ export const api = {
   getLoans: (params: Record<string, any> = {}) => request<any>(`/staff/loans${qstr(params)}`),
   addLoan: (data: any) => request<any>('/staff/loans', { method: 'POST', body: JSON.stringify(data) }),
   deleteLoan: (id: number) => request<any>(`/staff/loans/${id}`, { method: 'DELETE' }),
+  changeConsumoEmployee: (id: number, employeeId: number) => request<any>(`/staff/loans/${id}/employee`, { method: 'POST', body: JSON.stringify({ employeeId }) }),
   getLoanPayments: (id: number) => request<any[]>(`/staff/loans/${id}/payments`),
   getNoveltyTasks: () => request<any[]>('/staff/novelties/tasks'),
   saveNoveltyTasks: (tasks: any[]) => request<any[]>('/staff/novelties/tasks', { method: 'PUT', body: JSON.stringify({ tasks }) }),
